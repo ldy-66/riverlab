@@ -2,6 +2,7 @@ import {deal,act,observe,options,pot,bb,streets,face,category,round} from './pok
 import {agents,bots,Coach,actionName,best,combo} from './agents.js'
 import {openVault,persist} from './vault.js'
 import {icon} from './icons.js'
+import {opponentView,profile,metrics,styles,adjustment} from './memory.js'
 import {reviewDraft,draftLink} from './review-draft.js'
 
 const $=q=>document.querySelector(q)
@@ -25,7 +26,7 @@ const cards=h=>h.map(card).join('')
 const label=(a,k,amount)=>actionName(a,k)+(amount?' '+bb(amount)+' BB':'')
 const recommendation=a=>label(a,best(a.mix),best(a.mix)==='raise'?a.target:best(a.mix)==='call'?a.cost:0)
 let g,analysis,records=[],session=[],vault=null,timer,toastTimer,ctx,writing=Promise.resolve()
-const config={speed:470,depth:100,sound:true,hints:true}
+const config={speed:470,depth:100,sound:true,hints:true,learn:true}
 const notify=s=>{
   $('#toast').textContent=s
   $('#toast').classList.add('show')
@@ -64,7 +65,7 @@ function finish() {
 }
 let worker,ticket=0,accelerated=false,pending=null
 function requestMove() {
-  const id=++ticket, seat=g.turn, view=observe(g), start=performance.now()
+  const id=++ticket, seat=g.turn, view=opponentView(g,records,config.learn), start=performance.now()
   const accept=move=>{
     if(id!==ticket||g.turn!==seat||g.done) return
     pending=()=>{
@@ -123,7 +124,7 @@ function seat(p) {
   const status=win?'获胜':turn?(hero?'轮到你':'思考中'):p.last
   return `<div class="seat s${i} ${turn?'on':''} ${p.out?'out':''} ${win?'won':''}" title="${agents[i][1]}">
     <div class="hole">${hand}</div>
-    <div class="tag">${avatar(i)}<div><b>${name(i)}<small>${p.pos}</small></b><strong>${bb(p.stack)} <small>BB</small></strong></div></div>
+    <div class="tag">${hero?avatar(i):'<button class="inspect" data-do="memory" data-value="'+i+'" title="查看 '+name(i)+' 的记忆" aria-label="查看 '+name(i)+' 的记忆">'+avatar(i)+'</button>'}<div><b>${name(i)}<small>${p.pos}</small></b><strong>${bb(p.stack)} <small>BB</small></strong></div></div>
     ${g.button===i?'<span class="dealer">D</span>':''}
     ${status?'<span class="status">'+status+'</span>':''}
     </div>${p.bet&&!g.done?'<div class="bet b'+i+'">'+chip+bb(p.bet)+'</div>':''}`
@@ -135,7 +136,7 @@ function display() {
   $('#center').innerHTML=`<div class="pot"><span class="stack">${chip.repeat(3)}</span>底池 <b>${bb(pot(g))} BB</b></div>
     <div class="board">${Array.from({length:5},(_,i)=>card(g.board[i])).join('')}</div>`
   $('.phase').textContent=g.done?(g.showdown?'摊牌':'本手结束'):streets[g.street]
-  $('#session').innerHTML=`<h3>${icon('chart')}本次训练<button class="icon" data-do="stats" title="训练统计">${icon('right')}</button></h3>
+  $('#session').innerHTML=`<h3>${icon('chart')}本次训练<button class="memory-link" data-do="memory" data-value="1">对手记忆</button><button class="icon" data-do="stats" title="训练统计">${icon('right')}</button></h3>
     <div class="metrics"><div>已打手数<b>${session.length}</b></div><div>平均评分<b class="purple">${mean(session)}</b></div><div>净赢筹码<b class="${color(net(session))}">${signed(net(session))} <small>BB</small></b></div></div>`
   dock()
   coaching()
@@ -247,7 +248,7 @@ function auth(create=false) {
       if(!form.isConnected||!modal.open) return
       vault=v
       records=history
-      if(!create) session=[]
+      if(!create) {session=[];config.learn=true}
       modal.close()
       if(create) header()
       else next((records[0]?.id||0)+1)
@@ -277,6 +278,7 @@ function review(i) {
     <h3>最终牌面 · ${h.winners.map(name).join('、')}获胜</h3><div class="mini">${cards(h.board)||'未发公共牌'}</div>
     ${h.shown.slice(1).filter(p=>p.hand.length).map(p=>'<p>'+name(p.i)+'　'+p.hand.map(face).join(' ')+'　'+category([...p.hand,...h.board])+'</p>').join('')}
     <details><summary>完整行动记录</summary>${logHTML(h.log,h.shown)}</details>
+    ${learnedNotes(h.log)}
     ${calculationLog(h.log)}
     <button class="subtle full" data-do="history">全部牌局</button>`,true)
   if($('#draft')) $('#draft').onclick=()=>previewDraft(h)
@@ -317,6 +319,39 @@ function calculationLog(log) {
       (iterations?' · CFR+ '+iterations+' 轮':'')+' · '+ms+' ms</p>'
   }).join('')+'</details>'
 }
+function memory(i=1) {
+  i=+i
+  const data=profile(i,records,g), style=styles[i]
+  const active=Object.entries(data).filter(([,s])=>s.signal).sort((a,b)=>Math.abs(b[1].signal)-Math.abs(a[1].signal))
+  const labels=active.slice(0,3).map(([key,s])=>adjustment(key,s.signal))
+  const summary=!config.learn?'已暂停针对性调整，对手使用基础策略。':
+    labels.length?labels.join(' · '):'还没有明显倾向，暂按基础策略行动。'
+  show('对手记忆',`<div class="op-tabs">${agents.slice(1).map(([n],j)=>
+      '<button data-do="memory" data-value="'+(j+1)+'" aria-pressed="'+(i===j+1)+'">'+avatar(j+1)+n+'</button>').join('')}</div>
+    <div class="read-card">
+      <h3>${name(i)} · ${agents[i][1]}<small>${config.learn?'实时学习':'基础策略'}</small></h3>
+      <p>${style.focus}。每隔 ${style.half} 手，旧记录的权重减半。</p>
+      <strong>${summary}</strong>
+    </div>
+    <div class="read-row legend"><span>你的公开行动</span><span>发生 / 机会</span><span>${name(i)} 估计</span></div>
+    ${Object.entries(data).map(([key,s])=>`
+      <div class="read-row" data-stat="${key}"><span>${metrics[key][0]}</span>
+        <span>${s.hits} / ${s.n}</span>
+        <b class="${s.signal&&config.learn?'purple':''}">${s.n>=3?Math.round(100*s.rate)+'%':'—'}</b></div>`).join('')}
+    <p class="memory-tip">${records.length} 手历史${g.done?'':'及本手已发生的行动'}。同类机会满 3 次后才启用估计，近期行动和直接交手权重更高。河牌大注指至少 75% 底池。</p>
+    <p class="memory-tip">${vault?'重新登录此浏览器的同一账号，可从最近 300 手恢复。':'游客记录刷新后清空。注册本机账号可保留本次记录。'}</p>
+    <button class="subtle full" data-do="settings">训练设置 ${icon('right')}</button>`,true)
+}
+function learnedNotes(log) {
+  const used=log.filter(e=>e.compute?.read)
+  if(!used.length) return ''
+  return '<details class="reads"><summary>对手如何针对你 · '+used.length+' 次决策</summary>'+
+    used.map(e=>{
+      const reasons=Object.entries(e.compute.read).filter(([key])=>Object.hasOwn(metrics,key))
+      return '<p><b>'+streets[e.street]+' · '+name(e.i)+' · '+e.text+'</b><br>'+
+        reasons.map(([key,sign])=>metrics[key][0]+(sign>0?'偏高':'偏低')+' → '+adjustment(key,sign)).join('<br>')+'</p>'
+    }).join('')+'</details>'
+}
 function stats() {
   const reviews=records.flatMap(h=>h.reviews)
   const leaks={}
@@ -326,6 +361,7 @@ function stats() {
   const advice={'下注尺度':'先按底池比例确定目标金额，再考虑对手有效筹码。','过度弃牌':'弃牌前先看跟注成本和底池赔率，重点复查盲位防守。','过度激进':'加注前明确哪些更弱牌会跟注，哪些更强牌会弃牌。','错过主动下注':'留意可以从较弱手牌获得价值的下注机会。','跟注过宽':'面对连续加注，重新估计对手的强牌比例。'}
   show('训练统计',`<p>${vault?vault.name:'游客'} · 最近 ${records.length} 手 · ${reviews.length} 次决策</p>
     <div class="metrics"><div>平均评分<b>${mean(records)}</b></div><div>主动入池率<b>${pct(['call','raise'])}</b></div><div>翻前加注率<b>${pct(['raise'])}</b></div></div>
+    <button class="subtle full" data-do="memory" data-value="1">查看对手记忆 ${icon('right')}</button>
     <h3>各阶段平均分</h3>${streets.map((s,i)=>{
       const r=reviews.filter(a=>a.street===i)
       return '<div class="bar raise"><span>'+s+'</span><div><i style="width:'+(r.length?avg(r.map(x=>x.score)):0)+'%"></i></div><b>'+avg(r.map(x=>x.score))+'</b></div>'
@@ -342,7 +378,8 @@ function rules() {
 }
 function settings() {
   const choice=(key,title,opts)=>'<h3>'+title+'</h3><div class="choices">'+opts.map(([v,t])=>'<button data-do="'+key+'" data-value="'+v+'" class="'+(config[key]===v?'chosen':'')+'">'+t+'</button>').join('')+'</div>'
-  show('训练设置',choice('depth','每手起始筹码 · 下一手生效',[[40,'40 BB'],[100,'100 BB'],[200,'200 BB']])+choice('speed','对手行动速度',[[900,'慢速'],[470,'标准'],[100,'快速']])+choice('mode','教练提示',[[1,'实时建议'],[0,'仅复盘']])+'<p>每手重置筹码并轮换庄位。仅使用虚拟筹码。快捷键 F 弃牌、C 过牌或跟注、R 下注或加注。</p><button class="subtle full" data-do="rules">评分与策略说明</button>')
+  show('训练设置',choice('depth','每手起始筹码 · 下一手生效',[[40,'40 BB'],[100,'100 BB'],[200,'200 BB']])+choice('speed','对手行动速度',[[900,'慢速'],[470,'标准'],[100,'快速']])+choice('mode','教练提示',[[1,'实时建议'],[0,'仅复盘']])+choice('learning','对手策略',[[1,'针对性学习'],[0,'基础策略']])+'<button class="text" data-do="memory" data-value="1">查看对手记忆 '+icon('right')+'</button><p>切换后从下一次计算生效。基础策略不使用跨手记忆，牌局仍正常保存。</p><p>每手重置筹码并轮换庄位。仅使用虚拟筹码。快捷键 F 弃牌、C 过牌或跟注、R 下注或加注。</p><button class="subtle full" data-do="rules">评分与策略说明</button>')
+  document.querySelectorAll('[data-do=learning]').forEach(b=>b.classList.toggle('chosen',!!+b.dataset.value===config.learn))
   document.querySelectorAll('[data-do=mode]').forEach(b=>b.classList.toggle('chosen',!!+b.dataset.value===config.hints))
 }
 function skip() {
@@ -353,13 +390,14 @@ function skip() {
   }
 }
 const actions={
+  memory,learning:v=>{config.learn=!!+v;settings()},
   train:()=>modal.close(),history:historyPanel,review:i=>review(+i),stats,rules,settings,close:()=>modal.close(),
   hints:()=>{config.hints=!config.hints;coaching();dock()},
   mode:v=>{config.hints=!!+v;settings();coaching();dock()},
   speed:v=>{config.speed=+v;settings()},depth:v=>{config.depth=+v;settings()},
   audio:()=>{config.sound=!config.sound;header();tone(600)},
   account:()=>auth(),login:()=>auth(),register:()=>auth(true),
-  logout:async()=>{await writing;vault=null;records=[];session=[];modal.close();next(1)},
+  logout:async()=>{await writing;vault=null;records=[];session=[];config.learn=true;modal.close();next(1)},
   expand:()=>document.body.classList.toggle('focus'),
   log:()=>show('本手行动记录',logHTML(g.log,g.players)),
   next:()=>next(g.id+1),size:t=>setSize(sizeOf(t)),skip,

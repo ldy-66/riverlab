@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {deal,act,options,observe,rank,shuffle,category,deck,face,pot,settle} from '../poker.js'
+import {opponentView} from '../memory.js'
 import {Coach,bots,solve} from '../agents.js'
 const hand=s=>s.split(' ').map(c=>deck.find(i=>face(i)===c))
 test('洗牌每副包含 52 张不同的牌，位置每手轮换',()=>{
@@ -73,17 +74,21 @@ test('智能体输入不存在暗牌和牌堆，评分只取决于当时的决�
   assert.ok(table.bet.at(-1)>.95)
   assert.ok(table.call[0]<.05)
 })
-test('模拟 1000 手随机对局，验证结算与筹码守恒',()=>{
+test('模拟 1000 手连续学习对局，验证结算与筹码守恒',()=>{
+  const history=[],learning=new Set()
   for(let i=1;i<=1000;i++) {
     const g=deal(i,[40,100,200][i%3])
     for(let j=0;!g.done;j++) {
       assert.ok(j<250)
-      const v=observe(g)
-      const [k,n]=bots[g.turn||1].decide(v)
+      const v=opponentView(g,history)
+      const [k,n,info]=bots[g.turn||1].decide(v)
+      if(info.read) learning.add(g.turn)
       act(g,k,n)
       assert.ok(g.players.every(p=>p.stack>=0))
     }
     assert.equal(g.players.reduce((a,p)=>a+p.stack,0),600*g.depth)
     assert.equal(pot(g),g.awards.reduce((s,a)=>s+a.amount,0))
+    history.unshift({pos:g.players[0].pos,log:g.log})
   }
+  assert.deepEqual([...learning].sort(),[1,2,3,4,5])
 })

@@ -180,6 +180,24 @@ details{margin:20px 0}summary{cursor:pointer}
 .draft{resize:vertical;width:100%;min-height:10em;max-height:38dvh;background:#101018;border:1px solid #393945;border-radius:10px;padding:13px;color:#ddd9ed;font-size:14px;font-family:inherit;line-height:1.75}
 .launch{display:flex;align-items:center;justify-content:center;gap:10px;text-decoration:none}
 .copyStatus{font-size:13px;margin-bottom:0}
+.inspect{border-radius:50%}
+.inspect:hover .avatar{box-shadow:0 0 0 2px var(--accent)}
+.memory-link{font-size:12px;font-weight:500;margin-left:auto;color:#c8b3ff;background:#2d2641;border:1px solid #4d4068;padding:2px 9px;border-radius:8px}
+.memory-link+.icon{margin-left:0}
+.op-tabs{--size:42px;display:grid;grid-template-columns:repeat(5,1fr);gap:7px}
+.op-tabs button{flex-direction:column;background:#22232f;padding:12px 0 7px;border-radius:12px;font-size:13px;border:1px solid transparent}
+.op-tabs [aria-pressed=true]{border-color:#a183f9;background:#352a50;color:#d8caff}
+.read-card{border:1px solid #45385d;background:linear-gradient(120deg,#2b2341,#1d1c2a);padding:15px 17px;margin:16px 0;border-radius:12px}
+.read-card small{margin-left:auto;font-size:12px;color:var(--green);font-weight:500}
+.read-card p,.memory-tip{margin:6px 0;font-size:13px}
+.read-card strong{font-size:14px;color:#d0bdff}
+.read-row{display:grid;grid-template-columns:1fr 24% 24%;padding:7px 4px;border-bottom:1px solid var(--line);font-size:13px}
+.read-row>:nth-child(2){color:#b8b7ce;text-align:center}
+.read-row>:last-child{text-align:right}
+.read-row.legend{font-size:12px;color:var(--muted)}
+.memory-tip{margin:12px 0 0;color:#aaaac1}
+.reads summary{color:var(--accent);font-weight:600}
+@media(max-width:520px){.op-tabs{--size:34px;gap:4px}.op-tabs button,.read-row{font-size:12px}.read-row.legend{font-size:11px}.read-card{padding:12px}.read-card p,.memory-tip{font-size:12px}.read-card strong{font-size:13px}}
 #toast{position:fixed;bottom:3%;left:50%;transform:translate(-50%,20px);background:#3d3656;border-radius:12px;padding:12px 20px;opacity:0;pointer-events:none;transition:.25s;z-index:5}
 #toast.show{transform:translate(-50%,0);opacity:1}
 @media(max-height:850px),(max-width:1200px){

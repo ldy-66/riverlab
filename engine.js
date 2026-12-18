@@ -43,8 +43,10 @@ function likelihood(row,player,boards) {
   for(const e of player.actions) {
     if(!e.street) {
       const raise=e.kind==='raise'
-      const ceiling=raise?e.facing<=100?openings[player.pos]:e.facing<=500?1.8:.5
+      const baseline=raise?e.facing<=100?openings[player.pos]:e.facing<=500?1.8:.5
         :e.facing<=100?5:e.facing<=400?(player.pos==='BB'?5:3.4):e.facing<=1400?1.8:.6
+      const bias=raise?(e.facing<=100?player.read?.open:0):player.read?.enter
+      const ceiling=baseline+(bias||0)*(raise?1.1:.92)
       if(raise||e.amount) {
         weight*=.014+.986*probability((ceiling+.45-row.t)*1.95)
         if(!raise&&row.t===0&&e.facing<=400) weight*=.16
@@ -56,9 +58,10 @@ function likelihood(row,player,boards) {
     const strength=clip(pct+draw*.8)
     if(e.kind==='raise') {
       const size=(e.amount-e.facing)/(e.pot+e.cost)
-      const cutoff=.69+.105*Math.min(1.6,size)+(e.facing?.09:0)
+      const tendency=e.facing?0:player.read?.bet||0
+      const cutoff=.69+.105*Math.min(1.6,size)+(e.facing?.09:0)-.105*tendency
       const value=probability((strength-cutoff)*14)
-      const bluff=(.085+.9*draw)*(1-pct)**.8
+      const bluff=(.085+.9*draw)*(1-pct)**.8*(1+.78*tendency)
       weight*=.016+.86*value+bluff
     } else if(e.amount) {
       const price=e.cost/(e.cost+e.pot)
@@ -122,7 +125,9 @@ function responses(v,rows,sizes) {
       const price=extra/(v.pot+target-v.bet+extra)
       const threshold=.215+price*1.07+.06*Math.log2(v.opponents.length)
         +(v.cost?.055:0)-(committed?.055:0)
-      return .012+.984*probability(12*(force-threshold))
+      const fraction=(target-v.current)/(v.pot+v.cost)
+      const shift=fraction>=.75?o.read?.large:o.read?.fold
+      return .012+.984*probability(12*(force-threshold-.19*(shift||0)))
     })
   }))
 }
@@ -214,9 +219,10 @@ function pre(v,eq,loose,aggression) {
   const limpers=v.opponents.filter(o=>o.actions.some(a=>a.kind==='call'&&a.amount)).length
   const strong=h==='AA'||h==='KK'
   const margin=clip((eq-1/(1+v.opponents.length))*.8,-.15,.15)
+  const read=v.opponents.find(o=>o.read)?.read
   let enter,raise,amount
   if(!v.raises) {
-    const opening=openings[v.pos]+loose*.38
+    const opening=openings[v.pos]+loose*.38+.88*(read?.steal||0)
     enter=clip(.7+(opening-t)*.72+margin)
     if(!v.cost) enter=1
     const flat=limpers?.22:v.pos==='SB'?.32:0
@@ -231,6 +237,7 @@ function pre(v,eq,loose,aggression) {
     const scale=v.current/(v.raises===1?250:950)
     const cutoff=(v.raises===1?(blind?4.45:ip?2.4:1.95):v.raises===2?1.22:.22)
       +(late?.48:-.12)+loose*.33-.88*Math.log2(scale)
+      +(v.raises===1?.82*(read?.open||0):0)
     const realization=deep?1:clip((ip?.95:.865)+(h.endsWith('s')?.055:0)-.025*limpers,.7,1)
     const edge=eq*realization-price
     const byPrice=clip(.5+edge*6+loose*.07)
@@ -240,6 +247,13 @@ function pre(v,eq,loose,aggression) {
     if(deep&&edge<-.08&&!strong) enter=0
     const blocker=['A5s','A4s','A3s'].includes(h)
     raise=strong?.96:t===0?.81:t===1?.46:blocker?.38:blind?.085:.16
+    if(!deep&&v.raises===1&&!strong) {
+      const light=read?.three||0
+      if(t>=2) {
+        raise=clip(raise+light*(blocker?.35:.17))
+        if(blocker&&light>0) enter=clip(enter+.33*light)
+      }
+    }
     if(deep&&t>0) raise=0
     else raise=clip(raise+aggression*.42+(ip?0:.04))
     amount=v.current*((v.raises===1?(ip?3:3.9):(ip?2.24:2.55))+.7*limpers)
@@ -266,6 +280,44 @@ function post(v,sim,sizes,loose,aggro,first) {
   const weights=values.map(x=>max-x>.16*P?0:Math.exp((x-max)/temperature))
   return {weights,values}
 }
+// Blend a bounded response to observed calling habits into the river policy.
+// Use all compatible holdings, with the same public range and legal bet sizes
+// as the solver. Negative signals suppress extra bluffs with weak hands.
+function riverResponse(v,model,game,sizes) {
+  const read=v.opponents[0].read
+  if(!sizes.length||!read) return
+  const shifts=sizes.map(t=>((t-v.current)/(v.pot+v.cost)>=.75?read.large:read.fold)||0)
+  const fraction=.36*Math.max(...shifts.map(Math.abs))
+  if(!fraction) return
+  const {rows,hero,others}=model
+  const chance=responses(v,rows,sizes)[0]
+  const gains=sizes.map(()=>0)
+  let mass=0
+  for(let j=0;j<rows.length;j++) {
+    const r=rows[j]
+    if(v.hand.includes(r.a)||v.hand.includes(r.b)) continue
+    const share=(1+Math.sign(rows[hero].value-r.value))*.5
+    const w=others[0][j]
+    mass+=w
+    for(let k=0;k<sizes.length;k++) {
+      const extra=sizes[k]-v.current
+      const net=share*(v.pot+v.cost+2*extra)-v.cost-extra
+      gains[k]+=w*(v.pot+chance[j][k]*(net-v.pot))
+    }
+  }
+  const P=v.pot+v.cost
+  const values=[v.cost?0:-Infinity,game.eq*P-v.cost,...gains.map(x=>x/mass)]
+  const peak=Math.max(...values)
+  const w=values.map(x=>Math.exp((x-peak)/(.055*P)))
+  if(game.eq<.42) {
+    for(let k=0;k<shifts.length;k++) {
+      if(shifts[k]<0) w[k+2]=Math.min(w[k+2],game.weights[k+2]*w[1]*(1+shifts[k]))
+    }
+  }
+  const total=w.reduce((a,b)=>a+b,0)
+  if(total>0) game.weights=game.weights.map((p,i)=>p*(1-fraction)+fraction*w[i]/total)
+}
+
 export function evaluate(v,loose=0,aggro=0,rng=entropy()) {
   const model=ranges(v)
   const first=v.opponents.some(o=>after(o.pos,v.pos)&&o.stack)
@@ -273,6 +325,7 @@ export function evaluate(v,loose=0,aggro=0,rng=entropy()) {
   if(v.street===3&&v.opponents.length===1) {
     const {rows,hero,own,others}=model
     const game=riverGame(rows,hero,own,others[0],v,sizes,first)
+    riverResponse(v,model,game,sizes)
     if(game.eq>1-1e-9) {
       game.weights[0]=0
       if(!game.weights.some(w=>w>0)) game.weights[1]=1
@@ -293,6 +346,7 @@ export class Player {
     let roll=rng()*weights.reduce((sum,w)=>sum+w,0), j=0
     while(j<weights.length-1&&(roll-=weights[j])>=0) j++
     const info={method,count,iterations,ms:Math.max(1,Math.round(performance.now()-start))}
+    if(v.reasons) info.read=v.reasons
     return [j===0?'fold':j===1?'call':'raise',j>=2?sizes[j-2]:0,info]
   }
 }

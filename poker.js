@@ -101,10 +101,11 @@ export function options(g) {
 // Only public information and the acting player's own cards cross the agent boundary.
 export function observe(g) {
   const p=g.players[g.turn]
+  const actions=i=>g.log.filter(e=>e.i===i&&e.kind!=='blind').map(({compute,...action})=>action)
   return {...options(g),pos:p.pos,hand:p.hand.slice(),board:g.board.slice(),street:g.street,
-    raises:g.raises,actions:g.log.filter(e=>e.i===p.i&&e.kind!=='blind').map(e=>({...e})),
+    raises:g.raises,actions:actions(p.i),
     opponents:active(g).filter(o=>o!==p).map(o=>({
-      pos:o.pos,stack:o.stack,bet:o.bet,actions:g.log.filter(e=>e.i===o.i&&e.kind!=='blind').map(e=>({...e}))
+      pos:o.pos,stack:o.stack,bet:o.bet,actions:actions(o.i)
     }))}
 }
 export function act(g,kind,amount) {
