@@ -35,7 +35,7 @@ test('单挑河牌的组合阻断与逐手穷举结果一致',()=>{
     assert.equal(r.count,990)
     assert.ok(Math.abs(r.eq-win/990)<1e-9)
     assert.ok(Math.abs(r.weights.reduce((a,b)=>a+b,0)-1)<1e-8)
-    assert.equal(r.iterations,120)
+    assert.equal(r.iterations,480)
     assert.equal(r.weights[0],0)
   }
 })

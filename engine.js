@@ -67,7 +67,7 @@ function likelihood(row,player,boards) {
   }
   return weight
 }
-function ranges(v) {
+export function ranges(v) {
   if(!v.street) return {rows:pairs,others:v.opponents.map(o=>pairs.map(r=>likelihood(r,o,[])))}
   const available=pairs.filter(r=>!v.board.includes(r.a)&&!v.board.includes(r.b))
   const boards=[]
@@ -79,7 +79,7 @@ function ranges(v) {
   const others=v.opponents.map(o=>rows.map(r=>likelihood(r,o,boards)))
   return {rows,hero,own,others}
 }
-function candidateSizes(v) {
+export function candidateSizes(v) {
   if(!v.canRaise) return []
   const max=Math.min(v.max,Math.max(...v.opponents.map(o=>o.stack+o.bet)))
   if(max<v.min) return []

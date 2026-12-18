@@ -46,7 +46,7 @@ function binary(n) {
   }
   return {p,update}
 }
-export function riverGame(rows,hero,own,other,v,sizes,first,iterations=120) {
+export function riverGame(rows,hero,own,other,v,sizes,first,iterations=480,trace=null) {
   const n=rows.length, P=v.pot+v.cost, d=v.cost/P
   const totals=sweep(rows)(other), measure=sweep(rows)
   const eq=totals.win[hero]/totals.mass[hero]
@@ -65,6 +65,7 @@ export function riverGame(rows,hero,own,other,v,sizes,first,iterations=120) {
       for(let j=start;j<play.length;j++) play[j][i]=sum?regret[j][i]/sum:1/(play.length-start)
       value[1][i]=totals.win[i]-d*totals.mass[i]
     }
+    if(trace) trace(t,play,branches,probe.p,bluffCatch.p)
     for(let j=start;j<play.length;j++) avg[j]+=t*play[j][hero]
     for(let j=2;j<play.length;j++) {
       const {x,defend}=branches[j-2]

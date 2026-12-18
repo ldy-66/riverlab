@@ -1,4 +1,4 @@
-import {Player} from './engine.js'
+import {Player,evaluate} from './engine.js'
 import {combo,tier,openings} from './ranges.js'
 export {combo}
 import {deck,rank,round,bb,category,streets} from './poker.js'
@@ -154,15 +154,34 @@ function explain(v,mix,target,eq) {
   return seats+'中目前为'+made+'。'+(v.cost?'跟注需约 '+odds+'% 胜率，优先控制底池，避免不必要的再加注。':'优先过牌，保留摊牌价值，控制底池规模。')
 }
 
+// When calling ends the hand, compare the two legal payoffs directly.
+// Equity is pot share, including split pots, with all observed actions weighted.
+function riverCall(v) {
+  const {eq}=evaluate(v)
+  const gain=(v.pot+v.cost)*eq-v.cost
+  const even=Math.abs(gain)<1e-7
+  const fold=even?50:gain<0?100:0
+  const delta=Math.round(gain)
+  const split=rank(v.board)===8*2**20+14
+  const reason=(split?'公共牌为皇家同花顺，双方必定平分底池。':'已按对手行动加权枚举 990 种可能底牌。')+
+    (even?'跟注与弃牌的估算收益相同。':
+      '跟注需补 '+bb(v.cost)+' BB，比弃牌'+(split?'':'预计')+(gain>0?'多得':'少得')+' '+
+      (delta?bb(Math.abs(delta)):'不足 0.01')+' BB。')
+  return {eq:Math.round(eq*1000)/10,mix:{raise:0,call:100-fold,fold},target:v.max,reason,callEV:delta}
+}
+
 export class Coach {
   analyze(v) {
-    const {mix,target,eq}=policy(v,1800)
-    return {mix,target,eq,allowRaise:v.canRaise,price:Math.round(v.cost/(v.pot+v.cost)*1000)/10,reason:explain(v,mix,target,eq),
+    const terminal=v.street===3&&v.opponents.length===1&&v.cost>0&&!v.canRaise
+    const result=terminal?riverCall(v):policy(v,1800)
+    const {mix,target,eq}=result
+    return {...result,allowRaise:v.canRaise,price:Math.round(v.cost/(v.pot+v.cost)*1000)/10,reason:result.reason??explain(v,mix,target,eq),
       board:v.board,street:v.street,current:v.current,cost:v.cost,pot:v.pot,bet:v.bet}
   }
   grade(a,k,amount) {
     const main=best(a.mix)
-    const loss=Math.round(75*(1-Math.sqrt(a.mix[k]/a.mix[main])))
+    let loss=Math.round(75*(1-Math.sqrt(a.mix[k]/a.mix[main])))
+    if(a.callEV!==undefined) loss=k===main?0:Math.min(75,Math.round(75*Math.abs(a.callEV)/a.pot))
     const sizeLoss=k==='raise'?Math.min(25,Math.round(18*Math.abs(Math.log2((amount-a.bet)/(a.target-a.bet))))):0
     const score=100-loss-sizeLoss
     const leak=sizeLoss>=10?'下注尺度':loss<14?'':k==='fold'?'过度弃牌':k==='raise'?'过度激进':main==='raise'?'错过主动下注':'跟注过宽'

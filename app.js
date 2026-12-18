@@ -2,6 +2,7 @@ import {deal,act,observe,options,pot,bb,streets,face,category,round} from './pok
 import {agents,bots,Coach,actionName,best,combo} from './agents.js'
 import {openVault,persist} from './vault.js'
 import {icon} from './icons.js'
+import {reviewDraft,draftLink} from './review-draft.js'
 
 const $=q=>document.querySelector(q)
 const modal=$('#modal'), coach=new Coach()
@@ -147,6 +148,7 @@ function logHTML(log,players) {
     '<div class="entry">'+avatar(e.i)+'<b>'+name(e.i)+'</b><small>'+players[e.i].pos+'</small><span class="'+({fold:'muted',call:'green',raise:'purple'}[e.kind]||'')+'">'+e.text+'</span>'+(e.amount?bb(e.amount)+' BB':'')+'</div>').join('')
 }
 function bars(a) {
+  if(a.callEV!==undefined) return '<div class="equity">跟注 EV <b>'+signed(a.callEV)+' BB</b><span></span>弃牌 EV <b>0 BB</b></div>'
   return ['raise','call','fold'].filter(k=>k==='raise'?a.allowRaise!==false:k!=='fold'||a.cost).map(k=>`
   <div class="bar ${k}"><span>${actionName(a,k)}</span><div><i style="width:${a.mix[k]}%"></i></div><b>${a.mix[k]}%</b></div>`).join('')
 }
@@ -159,10 +161,10 @@ function coaching() {
   else if(!analysis) html+='<p><span class="pulse"></span> 正在观察其他玩家的行动…</p>'
   else {
     const a=analysis
-    html+=`<div class="advice"><span>GTO 近似建议 <button class="icon" data-do="rules" title="评分与策略说明">${icon('info')}</button></span><strong class="${best(a.mix)}">${recommendation(a)}</strong></div>
+    html+=`<div class="advice"><span>${a.callEV===undefined?'GTO 近似建议':'河牌收益比较'} <button class="icon" data-do="rules" title="评分与策略说明">${icon('info')}</button></span><strong class="${best(a.mix)}">${recommendation(a)}</strong></div>
       ${bars(a)}
       <div class="note">${icon('flash')}<span>${a.reason}</span></div>
-      <div class="equity">估算胜率 <b>${a.eq}%</b><span></span>底池赔率 <b>${a.price}%</b></div>`
+      <div class="equity">估算底池份额 <b>${a.eq}%</b><span></span>底池赔率 <b>${a.price}%</b></div>`
   }
   $('#coach').innerHTML=html
 }
@@ -263,19 +265,48 @@ function review(i) {
   const h=records[i]
   show('手牌 '+num(h.id)+' · 复盘',`<div class="summary"><div class="mini">${cards(h.hand)}</div>${h.pos} · ${h.depth} BB ${balance(h.net)}<b>${h.score} 分</b></div>
     <p>${coach.summarize(h.reviews)}</p>
+    ${h.reviews.length?'<button id="draft" class="subtle full">'+icon('spark')+' 用 Codex 复盘</button>':''}
     ${h.reviews.map(r=>`<div class="decision">
       <h3>${streets[r.street]} · 底池 ${bb(r.pot)} BB <b>${r.score} 分</b></h3>
       ${r.board.length?'<div class="mini">'+cards(r.board)+'</div>':''}
       <p>你的选择　<b>${label(r,r.k,r.amount)}</b>　建议　<b class="purple">${recommendation(r)}</b></p>
       ${bars(r)}
       <p>${r.reason}</p>
-      <small>估算胜率 ${r.eq}%　动作 −${r.loss} 分　尺度 −${r.sizeLoss} 分</small>
+      <small>估算底池份额 ${r.eq}%　动作 −${r.loss} 分　尺度 −${r.sizeLoss} 分</small>
     </div>`).join('')}
     <h3>最终牌面 · ${h.winners.map(name).join('、')}获胜</h3><div class="mini">${cards(h.board)||'未发公共牌'}</div>
     ${h.shown.slice(1).filter(p=>p.hand.length).map(p=>'<p>'+name(p.i)+'　'+p.hand.map(face).join(' ')+'　'+category([...p.hand,...h.board])+'</p>').join('')}
     <details><summary>完整行动记录</summary>${logHTML(h.log,h.shown)}</details>
     ${calculationLog(h.log)}
     <button class="subtle full" data-do="history">全部牌局</button>`,true)
+  if($('#draft')) $('#draft').onclick=()=>previewDraft(h)
+}
+function previewDraft(h) {
+  show('用 Codex 复盘',`<p>仅包含本手截至你最后一次行动的牌局信息。打开后会在桌面端新建草稿，由你确认发送。发送后按 Codex 当前账号计量。</p>
+    <textarea class="draft" rows="9" aria-label="复盘草稿" readonly></textarea>
+    <a class="primary full launch">打开 Codex 草稿 ${icon('arrow')}</a>
+    <button class="subtle full" id="copyDraft">复制复盘内容</button>
+    <p class="copyStatus" role="status">如果浏览器未唤起桌面端，可复制到当前对话。</p>
+    <button class="text full" id="backReview">返回本手复盘</button>`,true)
+  const field=$('.draft'), status=$('.copyStatus')
+  field.value=reviewDraft(h)
+  const link=draftLink(field.value)
+  if(link.length<=2000) $('.launch').href=link
+  else {
+    $('.launch').remove()
+    status.textContent='本手记录较长，请复制到 Codex 对话。'
+  }
+  $('#copyDraft').onclick=async()=>{
+    try {
+      await navigator.clipboard.writeText(field.value)
+      status.textContent='已复制，可粘贴到 Codex 对话。'
+    } catch {
+      field.focus()
+      field.select()
+      status.textContent='已选中草稿，请使用系统复制功能。'
+    }
+  }
+  $('#backReview').onclick=()=>records.includes(h)?review(records.indexOf(h)):historyPanel()
 }
 function calculationLog(log) {
   const list=log.filter(e=>e.compute)
@@ -305,7 +336,8 @@ function rules() {
   show('评分与策略说明',`<h3>每次决策满分 100</h3><p>动作最多扣 75 分。用所选动作频率除以最高频率，开平方后从 1 中减去该值，再乘 75 并取整。这样会给合理的混合策略保留分数。</p>
   <p>主动下注时，实际新增投入相对建议每翻倍或减半扣 18 分，最多扣 25 分。手牌分取各次决策的平均值，输赢不影响评分。</p>
   <h3>教练评分 · GTO 近似训练</h3><p>翻前使用按位置划分的起手范围。翻后使用 16 档牌力、单一下注尺度、单轮单挑模型做 CFR+ 迭代，再结合胜率、底池赔率和人数调整。多人、再加注和后续街有简化，建议频率仅作参考。</p>
-  <p>胜率使用 1,800 次随机模拟，参考对手翻前行动，不读取实际底牌。底池赔率显示跟注额占跟注后底池的比例。</p>
+  <p>单挑河牌只剩跟注或弃牌时，教练按公开行动加权枚举 990 种组合。选择较低收益动作时，按损失占当前底池的比例乘 75 扣分，最多 75 分。</p>
+  <p>其他情形的胜率使用 1,800 次随机模拟，参考对手翻前行动，不读取实际底牌。底池赔率显示跟注额占跟注后底池的比例。</p>
   <h3>五位对手</h3><p>五个席位逐次独立计算。每次按公开行动更新范围，单挑转牌和河牌枚举所有可能牌组，单挑河牌有可选下注尺度时再做 CFR+ 求解。行动速度只影响显示间隔。复盘中可查看对手计算记录。</p>${agents.slice(1).map(([n,t],i)=>'<div class="entry">'+avatar(i+1)+n+'<span>'+t+'</span></div>').join('')}`)
 }
 function settings() {

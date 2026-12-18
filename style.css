@@ -177,6 +177,9 @@ p{color:#b5b7ca;line-height:1.8;font-size:14px}
 .decision h3{justify-content:space-between;margin:0 0 12px}
 .decision>small{color:var(--muted)}
 details{margin:20px 0}summary{cursor:pointer}
+.draft{resize:vertical;width:100%;min-height:10em;max-height:38dvh;background:#101018;border:1px solid #393945;border-radius:10px;padding:13px;color:#ddd9ed;font-size:14px;font-family:inherit;line-height:1.75}
+.launch{display:flex;align-items:center;justify-content:center;gap:10px;text-decoration:none}
+.copyStatus{font-size:13px;margin-bottom:0}
 #toast{position:fixed;bottom:3%;left:50%;transform:translate(-50%,20px);background:#3d3656;border-radius:12px;padding:12px 20px;opacity:0;pointer-events:none;transition:.25s;z-index:5}
 #toast.show{transform:translate(-50%,0);opacity:1}
 @media(max-height:850px),(max-width:1200px){
