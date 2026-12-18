@@ -102,8 +102,9 @@ export function options(g) {
 export function observe(g) {
   const p=g.players[g.turn]
   return {...options(g),pos:p.pos,hand:p.hand.slice(),board:g.board.slice(),street:g.street,
-    raises:g.raises,opponents:active(g).filter(o=>o!==p).map(o=>({
-      pos:o.pos,stack:o.stack,actions:g.log.filter(e=>e.i===o.i&&e.kind!=='blind').map(e=>({...e}))
+    raises:g.raises,actions:g.log.filter(e=>e.i===p.i&&e.kind!=='blind').map(e=>({...e})),
+    opponents:active(g).filter(o=>o!==p).map(o=>({
+      pos:o.pos,stack:o.stack,bet:o.bet,actions:g.log.filter(e=>e.i===o.i&&e.kind!=='blind').map(e=>({...e}))
     }))}
 }
 export function act(g,kind,amount) {
@@ -123,7 +124,7 @@ export function act(g,kind,amount) {
     g.raises++
   } else throw Error('无效操作')
   if(!p.stack) p.last='全下'
-  g.log.push({i:p.i,street:g.street,kind,text:p.last,amount:kind==='raise'?p.bet:kind==='call'?o.cost:0})
+  g.log.push({i:p.i,street:g.street,kind,text:p.last,pot:o.pot,cost:o.cost,facing:o.current,amount:kind==='raise'?p.bet:kind==='call'?o.cost:0})
   p.acted=g.current
   advance(g)
 }

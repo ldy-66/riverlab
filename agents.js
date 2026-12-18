@@ -1,28 +1,13 @@
-import {deck,rank,round,bb,category,streets,ranks} from './poker.js'
+import {Player} from './engine.js'
+import {combo,tier,openings} from './ranges.js'
+export {combo}
+import {deck,rank,round,bb,category,streets} from './poker.js'
 
 export const agents=[
   ['你','训练席'],['Blaze','松凶'],['Frost','紧凶'],['Mochi','松被动'],['Rex','激进'],['Echo','均衡']
 ]
 const clamp=(v,lo=0,hi=1)=>Math.min(hi,Math.max(lo,v))
 const random=()=>crypto.getRandomValues(new Uint32Array(1))[0]/2**32
-
-export function combo(hand) {
-  const [a,b]=hand.slice().sort((a,b)=>b%13-a%13)
-  return ranks[a%13]+ranks[b%13]+(a%13===b%13?'':Math.floor(a/13)===Math.floor(b/13)?'s':'o')
-}
-// Cumulative opening tiers. Entries in each row are the extra combinations for later positions.
-const tiers=[
-  'AA KK QQ AKs AKo',
-  'JJ TT AQs AQo AJs KQs',
-  '99 88 77 ATs A9s A8s A7s A5s A4s AJo KJs KTs KQo QJs QTs JTs T9s 98s',
-  '66 55 A6s A3s A2s ATo KJo K9s QJo Q9s J9s T8s 87s 76s',
-  '44 33 22 A9o A8o KTo K8s K7s K6s K5s QTo Q8s JTo J8s 97s 86s 65s 54s',
-  'A7o A6o A5o A4o A3o A2o K9o K8o K4s K3s K2s Q9o Q7s Q6s Q5s Q4s Q3s J9o J7s J6s T9o T7s T6s 98o 96s 95s 87o 85s 75s 74s 64s 53s 43s',
-  'K7o K6o K5o Q8o Q2s J8o J5s T8o T5s 97o 94s 86o 84s 76o 73s 65o 63s 54o 52s 42s 32s'
-]
-const levels=new Map(tiers.flatMap((line,i)=>line.split(' ').map(c=>[c,i])))
-const tier=h=>levels.get(combo(h))??7
-const openings={UTG:2,HJ:3,CO:4,BTN:5,SB:5,BB:4}
 
 // Sample unknown opponents without replacement. Never query the dealt deck.
 export function equity(v,n) {
@@ -147,16 +132,6 @@ function policy(v,n,loose=0,aggro=0) {
   const mix=v.street?postflop(v,eq,target,loose,aggro):preflop(v,eq,loose,aggro)
   if(!v.canRaise) {mix.call+=mix.raise;mix.raise=0}
   return {mix,target,eq:Math.round(eq*1000)/10}
-}
-class Player {
-  constructor(id,loose,aggro) { Object.assign(this,{id,loose,aggro}) }
-  decide(v) {
-    const {mix,target}=policy(v,90,this.loose,this.aggro)
-    const roll=random()*100
-    const k=roll<mix.fold?'fold':roll<mix.fold+mix.call?'call':'raise'
-    const size=clamp(round(target*(1+this.aggro+(random()-.5)*.26)),v.min,v.max)
-    return [k,size]
-  }
 }
 export const bots=[null,new Player(1,.85,.07),new Player(2,-.55,.055),new Player(3,1.1,-.21),new Player(4,.45,.16),new Player(5,0,0)]
 

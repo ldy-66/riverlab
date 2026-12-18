@@ -44,6 +44,9 @@ function tone(freq) {
 }
 function next(id) {
   clearTimeout(timer)
+  ticket++
+  pending=null
+  accelerated=false
   g=deal(id,config.depth)
   analysis=null
   tone(520)
@@ -58,15 +61,40 @@ function finish() {
   if(owner) writing=writing.then(()=>persist(owner,list)).catch(e=>notify('未保存。'+e.message))
   tone(g.net>0?880:320)
 }
+let worker,ticket=0,accelerated=false,pending=null
+function requestMove() {
+  const id=++ticket, seat=g.turn, view=observe(g), start=performance.now()
+  const accept=move=>{
+    if(id!==ticket||g.turn!==seat||g.done) return
+    pending=()=>{
+      if(id!==ticket) return
+      pending=null
+      const [kind,amount,info]=move
+      act(g,kind,amount)
+      g.log.at(-1).compute=info
+      if(!g.players[0].out) tone(245)
+      run()
+    }
+    const pause=accelerated?0:g.players[0].out?45:config.speed
+    timer=setTimeout(pending,Math.max(0,pause-(performance.now()-start)))
+  }
+  function fallback() {
+    worker?.terminate()
+    worker=null
+    if(id===ticket) accept(bots[seat].decide(view))
+  }
+  try {
+    worker??=new Worker(new URL('./opponent.js',import.meta.url),{type:'module'})
+    worker.onmessage=({data})=>{if(data.ticket===id) accept(data.move)}
+    worker.onerror=fallback
+    worker.postMessage({ticket:id,seat,view})
+  } catch {fallback()}
+}
 function run() {
+  if(g.done||!g.turn) accelerated=false
   if(g.done) finish()
   else if(!g.turn) analysis=coach.analyze(observe(g))
-  else timer=setTimeout(()=>{
-    const i=g.turn
-    act(g,...bots[i].decide(observe(g)))
-    if(!g.players[0].out) tone(245)
-    run()
-  },g.players[0].out?45:config.speed)
+  else requestMove()
   display()
 }
 function human(k) {
@@ -246,7 +274,17 @@ function review(i) {
     <h3>最终牌面 · ${h.winners.map(name).join('、')}获胜</h3><div class="mini">${cards(h.board)||'未发公共牌'}</div>
     ${h.shown.slice(1).filter(p=>p.hand.length).map(p=>'<p>'+name(p.i)+'　'+p.hand.map(face).join(' ')+'　'+category([...p.hand,...h.board])+'</p>').join('')}
     <details><summary>完整行动记录</summary>${logHTML(h.log,h.shown)}</details>
+    ${calculationLog(h.log)}
     <button class="subtle full" data-do="history">全部牌局</button>`,true)
+}
+function calculationLog(log) {
+  const list=log.filter(e=>e.compute)
+  if(!list.length) return ''
+  return '<details><summary>对手计算记录</summary>'+list.map(e=>{
+    const {method,count,iterations,ms}=e.compute
+    return '<p><b>'+streets[e.street]+' · '+name(e.i)+' · '+e.text+'</b><br>'+method+' '+count.toLocaleString('zh-CN')+' 次'+
+      (iterations?' · CFR+ '+iterations+' 轮':'')+' · '+ms+' ms</p>'
+  }).join('')+'</details>'
 }
 function stats() {
   const reviews=records.flatMap(h=>h.reviews)
@@ -266,9 +304,9 @@ function stats() {
 function rules() {
   show('评分与策略说明',`<h3>每次决策满分 100</h3><p>动作最多扣 75 分。用所选动作频率除以最高频率，开平方后从 1 中减去该值，再乘 75 并取整。这样会给合理的混合策略保留分数。</p>
   <p>主动下注时，实际新增投入相对建议每翻倍或减半扣 18 分，最多扣 25 分。手牌分取各次决策的平均值，输赢不影响评分。</p>
-  <h3>GTO 近似训练</h3><p>翻前使用按位置划分的起手范围。翻后使用 16 档牌力、单一下注尺度、单轮单挑模型做 CFR+ 迭代，再结合胜率、底池赔率和人数调整。多人、再加注和后续街有简化，建议频率仅作参考。</p>
+  <h3>教练评分 · GTO 近似训练</h3><p>翻前使用按位置划分的起手范围。翻后使用 16 档牌力、单一下注尺度、单轮单挑模型做 CFR+ 迭代，再结合胜率、底池赔率和人数调整。多人、再加注和后续街有简化，建议频率仅作参考。</p>
   <p>胜率使用 1,800 次随机模拟，参考对手翻前行动，不读取实际底牌。底池赔率显示跟注额占跟注后底池的比例。</p>
-  <h3>五位对手</h3>${agents.slice(1).map(([n,t],i)=>'<div class="entry">'+avatar(i+1)+n+'<span>'+t+'</span></div>').join('')}`)
+  <h3>五位对手</h3><p>五个席位逐次独立计算。每次按公开行动更新范围，单挑转牌和河牌枚举所有可能牌组，单挑河牌有可选下注尺度时再做 CFR+ 求解。行动速度只影响显示间隔。复盘中可查看对手计算记录。</p>${agents.slice(1).map(([n,t],i)=>'<div class="entry">'+avatar(i+1)+n+'<span>'+t+'</span></div>').join('')}`)
 }
 function settings() {
   const choice=(key,title,opts)=>'<h3>'+title+'</h3><div class="choices">'+opts.map(([v,t])=>'<button data-do="'+key+'" data-value="'+v+'" class="'+(config[key]===v?'chosen':'')+'">'+t+'</button>').join('')+'</div>'
@@ -276,9 +314,11 @@ function settings() {
   document.querySelectorAll('[data-do=mode]').forEach(b=>b.classList.toggle('chosen',!!+b.dataset.value===config.hints))
 }
 function skip() {
-  clearTimeout(timer)
-  while(!g.done&&g.turn!==0) act(g,...bots[g.turn].decide(observe(g)))
-  run()
+  accelerated=true
+  if(pending) {
+    clearTimeout(timer)
+    pending()
+  }
 }
 const actions={
   train:()=>modal.close(),history:historyPanel,review:i=>review(+i),stats,rules,settings,close:()=>modal.close(),
