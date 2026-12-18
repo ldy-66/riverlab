@@ -1,0 +1,311 @@
+import {deal,act,observe,options,pot,bb,streets,face,category,round} from './poker.js'
+import {agents,bots,Coach,actionName,best,combo} from './agents.js'
+import {openVault,persist} from './vault.js'
+import {icon} from './icons.js'
+
+const $=q=>document.querySelector(q)
+const modal=$('#modal'), coach=new Coach()
+const name=i=>agents[i][0]
+const num=n=>'#'+String(n).padStart(4,'0')
+const signed=n=>(n>0?'+':'')+bb(n)
+const color=n=>n>0?'green':n<0?'pink':''
+const avg=a=>a.length?Math.round(a.reduce((s,n)=>s+n,0)/a.length):'—'
+const mean=hands=>avg(hands.flatMap(h=>h.reviews.map(r=>r.score)))
+const net=hands=>hands.reduce((s,h)=>s+h.net,0)
+const balance=n=>'<strong class="'+color(n)+'">'+signed(n)+' BB</strong>'
+const avatar=i=>'<span class="avatar a'+i+'"></span>'
+const chip='<span class="chip"></span>'
+const card=c=>{
+  if(c===undefined) return '<span class="blank"></span>'
+  const [r,s]=face(c)
+  return '<span class="card '+('♥♦'.includes(s)?'red':'')+'"><b>'+(r==='T'?'10':r)+'</b><small>'+s+'</small><em>'+s+'</em></span>'
+}
+const cards=h=>h.map(card).join('')
+const label=(a,k,amount)=>actionName(a,k)+(amount?' '+bb(amount)+' BB':'')
+const recommendation=a=>label(a,best(a.mix),best(a.mix)==='raise'?a.target:best(a.mix)==='call'?a.cost:0)
+let g,analysis,records=[],session=[],vault=null,timer,toastTimer,ctx,writing=Promise.resolve()
+const config={speed:470,depth:100,sound:true,hints:true}
+const notify=s=>{
+  $('#toast').textContent=s
+  $('#toast').classList.add('show')
+  clearTimeout(toastTimer)
+  toastTimer=setTimeout(()=>$('#toast').classList.remove('show'),3600)
+}
+function tone(freq) {
+  if(!config.sound||!ctx) return
+  const osc=ctx.createOscillator(), gain=ctx.createGain()
+  osc.type='sine'
+  osc.frequency.value=freq
+  gain.gain.value=.055
+  gain.gain.exponentialRampToValueAtTime(.0001,ctx.currentTime+.14)
+  osc.connect(gain).connect(ctx.destination)
+  osc.start()
+  osc.stop(ctx.currentTime+.15)
+}
+function next(id) {
+  clearTimeout(timer)
+  g=deal(id,config.depth)
+  analysis=null
+  tone(520)
+  run()
+}
+function finish() {
+  const h={id:g.id,when:Date.now(),depth:g.depth,pos:g.players[0].pos,hand:g.players[0].hand,board:g.board,net:g.net,
+    reviews:g.reviews,score:mean([g]),log:g.log,winners:g.winners,pot:pot(g),shown:g.players.map(p=>({i:p.i,pos:p.pos,hand:p.i===0||g.showdown&&!p.out?p.hand:[]}))}
+  session.unshift({net:h.net,reviews:h.reviews.map(r=>({score:r.score}))})
+  records=[h,...records].slice(0,300)
+  const owner=vault, list=records
+  if(owner) writing=writing.then(()=>persist(owner,list)).catch(e=>notify('未保存。'+e.message))
+  tone(g.net>0?880:320)
+}
+function run() {
+  if(g.done) finish()
+  else if(!g.turn) analysis=coach.analyze(observe(g))
+  else timer=setTimeout(()=>{
+    const i=g.turn
+    act(g,...bots[i].decide(observe(g)))
+    if(!g.players[0].out) tone(245)
+    run()
+  },g.players[0].out?45:config.speed)
+  display()
+}
+function human(k) {
+  if(g.turn!==0||g.done||modal.open) return
+  const amount=amountValue()
+  if(k==='raise'&&(!options(g).canRaise||!validAmount(amount))) return notify('请在允许范围内输入金额')
+  if(k==='fold'&&!analysis.cost) return
+  const review=coach.grade(analysis,k,amount)
+  act(g,k,amount)
+  g.reviews.push(review)
+  analysis=null
+  tone(390)
+  run()
+}
+function header() {
+  $('#account').innerHTML=icon('user')+(vault?vault.name:'登录 / 注册')
+  const sound=$('[data-do=audio]')
+  sound.innerHTML=icon(config.sound?'volume':'mute')
+  sound.title=config.sound?'关闭音效':'开启音效'
+}
+function seat(p) {
+  const i=p.i, hero=!i, turn=g.turn===i, win=g.done&&g.winners.includes(i)
+  const show=hero||g.done&&g.showdown&&!p.out
+  const hand=show?cards(p.hand):'<i class="back"></i><i class="back"></i>'
+  const status=win?'获胜':turn?(hero?'轮到你':'思考中'):p.last
+  return `<div class="seat s${i} ${turn?'on':''} ${p.out?'out':''} ${win?'won':''}" title="${agents[i][1]}">
+    <div class="hole">${hand}</div>
+    <div class="tag">${avatar(i)}<div><b>${name(i)}<small>${p.pos}</small></b><strong>${bb(p.stack)} <small>BB</small></strong></div></div>
+    ${g.button===i?'<span class="dealer">D</span>':''}
+    ${status?'<span class="status">'+status+'</span>':''}
+    </div>${p.bet&&!g.done?'<div class="bet b'+i+'">'+chip+bb(p.bet)+'</div>':''}`
+}
+function display() {
+  header()
+  $('#number').textContent='手牌 '+num(g.id)
+  $('#players').innerHTML=g.players.map(seat).join('')
+  $('#center').innerHTML=`<div class="pot"><span class="stack">${chip.repeat(3)}</span>底池 <b>${bb(pot(g))} BB</b></div>
+    <div class="board">${Array.from({length:5},(_,i)=>card(g.board[i])).join('')}</div>`
+  $('.phase').textContent=g.done?(g.showdown?'摊牌':'本手结束'):streets[g.street]
+  $('#session').innerHTML=`<h3>${icon('chart')}本次训练<button class="icon" data-do="stats" title="训练统计">${icon('right')}</button></h3>
+    <div class="metrics"><div>已打手数<b>${session.length}</b></div><div>平均评分<b class="purple">${mean(session)}</b></div><div>净赢筹码<b class="${color(net(session))}">${signed(net(session))} <small>BB</small></b></div></div>`
+  dock()
+  coaching()
+  $('#timeline').innerHTML='<h3>'+icon('list')+'行动记录<button class="icon" data-do="log" title="查看本手行动">'+icon('expand')+'</button></h3><div class="flow">'+logHTML(g.log,g.players)+'</div>'
+  const flow=$('.flow')
+  flow.scrollTop=flow.scrollHeight
+}
+function logHTML(log,players) {
+  return log.map((e,i)=>(!i||e.street!==log[i-1].street?'<h5>'+streets[e.street]+'</h5>':'')+
+    '<div class="entry">'+avatar(e.i)+'<b>'+name(e.i)+'</b><small>'+players[e.i].pos+'</small><span class="'+({fold:'muted',call:'green',raise:'purple'}[e.kind]||'')+'">'+e.text+'</span>'+(e.amount?bb(e.amount)+' BB':'')+'</div>').join('')
+}
+function bars(a) {
+  return ['raise','call','fold'].filter(k=>k==='raise'?a.allowRaise!==false:k!=='fold'||a.cost).map(k=>`
+  <div class="bar ${k}"><span>${actionName(a,k)}</span><div><i style="width:${a.mix[k]}%"></i></div><b>${a.mix[k]}%</b></div>`).join('')
+}
+function coaching() {
+  let html='<h3>'+icon('spark')+'AI 教练 <small class="live">监测中</small><button class="icon" data-do="hints" title="'+(config.hints?'隐藏提示':'显示提示')+'">'+icon(config.hints?'eye':'hidden')+'</button></h3>'
+  if(g.done) {
+    const h=records[0]
+    html+='<div class="advice"><span>决策评分</span><strong>'+h.score+' <small>/ 100</small></strong></div><p>'+coach.summarize(h.reviews)+'</p><button class="subtle full" data-do="review" data-value="0">查看本手复盘 '+icon('right')+'</button>'
+  } else if(!config.hints) html+='<p>已隐藏实时提示。牌局结束后可查看评分与建议。</p>'
+  else if(!analysis) html+='<p><span class="pulse"></span> 正在观察其他玩家的行动…</p>'
+  else {
+    const a=analysis
+    html+=`<div class="advice"><span>GTO 近似建议 <button class="icon" data-do="rules" title="评分与策略说明">${icon('info')}</button></span><strong class="${best(a.mix)}">${recommendation(a)}</strong></div>
+      ${bars(a)}
+      <div class="note">${icon('flash')}<span>${a.reason}</span></div>
+      <div class="equity">估算胜率 <b>${a.eq}%</b><span></span>底池赔率 <b>${a.price}%</b></div>`
+  }
+  $('#coach').innerHTML=html
+}
+function dock() {
+  const el=$('#dock')
+  if(g.done) {
+    const w=g.players[g.winners[0]]
+    el.innerHTML=`<div class="ended"><div><b>${g.winners.map(name).join('、')}${g.winners.length>1?' 分池':' 赢得底池'} · ${bb(pot(g))} BB</b><p>${g.showdown?category([...w.hand,...g.board]):'其余玩家弃牌'}　你的净收益 ${balance(g.net)}</p></div>
+      <button class="subtle" data-do="review" data-value="0">本手复盘</button><button class="primary" data-do="next">下一手 ${icon('arrow')}</button></div>`
+    return
+  }
+  if(!analysis) {
+    el.innerHTML='<div class="waiting"><span class="pulse"></span>'+(g.players[0].out?'正在快速结算…':'等待 '+name(g.turn)+' 行动…')+'<button class="subtle" data-do="skip">快进 '+icon('right')+'</button></div>'
+    return
+  }
+  const o=options(g),a={...analysis,target:config.hints?analysis.target:Math.max(o.min,Math.min(o.max,o.current+round((o.pot+o.cost)*.5)))}
+  const choices=!g.street?(g.raises?['2.5x','3x','4x']:['2x','2.5x','3x']):['33%','50%','75%','底池']
+  el.innerHTML=`<div class="sizes ${o.canRaise?'':'disabled'}">
+    <div class="picks">${[...choices,'全下'].map(t=>'<button data-do="size" data-value="'+t+'">'+t+'</button>').join('')}</div>
+    <input type="range" id="range" aria-label="下注滑块" min="${o.min}" max="${o.max}" step="1" value="${a.target}">
+    <label class="amount"><input id="amount" aria-label="下注金额" inputmode="decimal" type="number" min="${bb(o.min)}" max="${bb(o.max)}" step=".01" value="${bb(a.target)}"> BB</label>
+    </div><div class="actions">
+    <button class="fold" data-do="fold" ${o.cost?'':'disabled'}>弃牌<kbd>F</kbd></button>
+    <button class="call" data-do="call">${label(a,'call',o.cost)}<kbd>C</kbd></button>
+    <button class="primary" data-do="raise" ${o.canRaise?'':'disabled'}></button>
+    </div>`
+  if(!o.canRaise) el.querySelectorAll('.sizes input,.sizes button').forEach(b=>b.disabled=true)
+  $('#range').oninput=e=>setSize(round(+e.target.value))
+  $('#amount').oninput=()=>syncSize(amountValue())
+  $('#amount').onchange=()=>setSize(amountValue()||o.min)
+  syncSize(a.target)
+}
+function validAmount(n) {const o=options(g);return n>=o.min&&n<=o.max}
+function amountValue(){return Math.round(Number($('#amount').value)*100)}
+function syncSize(n) {
+  const o=options(g)
+  $('#range').value=n
+  $('#range').style.setProperty('--fill',(n-o.min)/Math.max(1,o.max-o.min)*100+'%')
+  $('[data-do=raise]').innerHTML=(o.canRaise?(n===o.max?'全下':actionName(analysis,'raise')+'到')+' '+bb(n)+' BB':'无法加注')+'<kbd>R</kbd>'
+  document.querySelectorAll('.picks button').forEach(b=>b.classList.toggle('chosen',sizeOf(b.dataset.value)===n))
+}
+function sizeOf(t) {
+  const o=options(g)
+  return t==='全下'?o.max:t.includes('x')?round(o.current*parseFloat(t)):o.current+round((o.pot+o.cost)*(t==='底池'?1:parseFloat(t)/100))
+}
+function setSize(n) {
+  const o=options(g)
+  const amount=Math.max(o.min,Math.min(n,o.max))
+  $('#amount').value=bb(amount)
+  syncSize(amount)
+}
+function show(title,body,wide=false) {
+  modal.className=wide?'wide':''
+  modal.innerHTML='<div class="modalTitle"><h2>'+title+'</h2><button class="icon" data-do="close" title="关闭">'+icon('close')+'</button></div><div class="content">'+body+'</div>'
+  if(!modal.open) modal.showModal()
+  $('.content').scrollTop=0
+}
+function auth(create=false) {
+  if(vault) return show('本机账号','<h3>'+icon('user')+vault.name+'</h3><p>本浏览器已保存 '+records.length+' 手牌局。请勿清除本站数据。</p><button class="subtle full" data-do="logout">退出登录</button>')
+  show(create?'注册本机账号':'登录本机账号',`<form id="auth">
+    <label>账号<input name="user" placeholder="2–16 位中文、字母、数字或下划线" maxlength="16" autocomplete="username" required></label>
+    <label>本地密码<input name="password" placeholder="至少 8 位，请使用独立密码" type="password" minlength="8" maxlength="128" autocomplete="${create?'new':'current'}-password" required></label>
+    <p>账号与最近 300 手牌局仅保存在当前浏览器。密码不会上传，忘记密码或清除数据后无法找回。${records.length?(create?'注册会导入当前游客记录。':'登录会替换本次游客记录。'):''}</p>
+    <div id="error"></div><button type="submit" class="primary full">${create?'注册并登录':'登录'}</button>
+    <button type="button" class="text full" data-do="${create?'login':'register'}">${create?'已有账号，去登录':'没有账号？注册本机账号'}</button>
+  </form>`)
+  $('#auth').onsubmit=async e=>{
+    e.preventDefault()
+    const form=e.target, button=form.querySelector('[type=submit]'), err=form.querySelector('#error')
+    button.disabled=true
+    try {
+      const user=form.user.value.trim()
+      if(!/^[\u4e00-\u9fa5a-zA-Z0-9_]{2,16}$/.test(user)) throw Error('请检查账号格式')
+      const previous=records
+      const {v,history}=await openVault(user,form.password.value,create,previous)
+      if(create&&records!==previous) {
+        history.splice(0,history.length,...records)
+        await persist(v,history)
+      }
+      if(!form.isConnected||!modal.open) return
+      vault=v
+      records=history
+      if(!create) session=[]
+      modal.close()
+      if(create) header()
+      else next((records[0]?.id||0)+1)
+      notify('已登录 '+v.name)
+    } catch(e) {err.textContent=e.message}
+    finally {button.disabled=false}
+  }
+}
+function historyPanel() {
+  show('牌局复盘',records.length?records.map((h,i)=>`<button class="handrow" data-do="review" data-value="${i}">
+    <span>${num(h.id)}<small>${new Date(h.when).toLocaleDateString()}</small></span>
+    <div class="mini">${cards(h.hand)}</div><span>${h.pos}</span>${balance(h.net)}<b>${h.score} 分</b>${icon('right')}</button>`).join(''):'<p>完成一手牌后，这里会显示你的决策和评分。</p>',true)
+}
+function review(i) {
+  const h=records[i]
+  show('手牌 '+num(h.id)+' · 复盘',`<div class="summary"><div class="mini">${cards(h.hand)}</div>${h.pos} · ${h.depth} BB ${balance(h.net)}<b>${h.score} 分</b></div>
+    <p>${coach.summarize(h.reviews)}</p>
+    ${h.reviews.map(r=>`<div class="decision">
+      <h3>${streets[r.street]} · 底池 ${bb(r.pot)} BB <b>${r.score} 分</b></h3>
+      ${r.board.length?'<div class="mini">'+cards(r.board)+'</div>':''}
+      <p>你的选择　<b>${label(r,r.k,r.amount)}</b>　建议　<b class="purple">${recommendation(r)}</b></p>
+      ${bars(r)}
+      <p>${r.reason}</p>
+      <small>估算胜率 ${r.eq}%　动作 −${r.loss} 分　尺度 −${r.sizeLoss} 分</small>
+    </div>`).join('')}
+    <h3>最终牌面 · ${h.winners.map(name).join('、')}获胜</h3><div class="mini">${cards(h.board)||'未发公共牌'}</div>
+    ${h.shown.slice(1).filter(p=>p.hand.length).map(p=>'<p>'+name(p.i)+'　'+p.hand.map(face).join(' ')+'　'+category([...p.hand,...h.board])+'</p>').join('')}
+    <details><summary>完整行动记录</summary>${logHTML(h.log,h.shown)}</details>
+    <button class="subtle full" data-do="history">全部牌局</button>`,true)
+}
+function stats() {
+  const reviews=records.flatMap(h=>h.reviews)
+  const leaks={}
+  for(const r of reviews) if(r.leak) leaks[r.leak]=(leaks[r.leak]||0)+1
+  const issues=Object.entries(leaks).sort((a,b)=>b[1]-a[1])
+  const pct=kind=>records.length?Math.round(records.filter(h=>h.log.some(a=>!a.i&&!a.street&&a.amount>0&&kind.includes(a.kind))).length*100/records.length)+'%':'—'
+  const advice={'下注尺度':'先按底池比例确定目标金额，再考虑对手有效筹码。','过度弃牌':'弃牌前先看跟注成本和底池赔率，重点复查盲位防守。','过度激进':'加注前明确哪些更弱牌会跟注，哪些更强牌会弃牌。','错过主动下注':'留意可以从较弱手牌获得价值的下注机会。','跟注过宽':'面对连续加注，重新估计对手的强牌比例。'}
+  show('训练统计',`<p>${vault?vault.name:'游客'} · 最近 ${records.length} 手 · ${reviews.length} 次决策</p>
+    <div class="metrics"><div>平均评分<b>${mean(records)}</b></div><div>主动入池率<b>${pct(['call','raise'])}</b></div><div>翻前加注率<b>${pct(['raise'])}</b></div></div>
+    <h3>各阶段平均分</h3>${streets.map((s,i)=>{
+      const r=reviews.filter(a=>a.street===i)
+      return '<div class="bar raise"><span>'+s+'</span><div><i style="width:'+(r.length?avg(r.map(x=>x.score)):0)+'%"></i></div><b>'+avg(r.map(x=>x.score))+'</b></div>'
+    }).join('')}
+    <h3>优先练习</h3><p>${issues.length?issues.map(([k,n])=>k+' '+n+' 次').join('　')+'<br>'+advice[issues[0][0]]:'暂无明显偏差，继续积累决策样本。'}</p><button class="subtle full" data-do="rules">评分与策略说明</button>`)
+}
+function rules() {
+  show('评分与策略说明',`<h3>每次决策满分 100</h3><p>动作最多扣 75 分。用所选动作频率除以最高频率，开平方后从 1 中减去该值，再乘 75 并取整。这样会给合理的混合策略保留分数。</p>
+  <p>主动下注时，实际新增投入相对建议每翻倍或减半扣 18 分，最多扣 25 分。手牌分取各次决策的平均值，输赢不影响评分。</p>
+  <h3>GTO 近似训练</h3><p>翻前使用按位置划分的起手范围。翻后使用 16 档牌力、单一下注尺度、单轮单挑模型做 CFR+ 迭代，再结合胜率、底池赔率和人数调整。多人、再加注和后续街有简化，建议频率仅作参考。</p>
+  <p>胜率使用 1,800 次随机模拟，参考对手翻前行动，不读取实际底牌。底池赔率显示跟注额占跟注后底池的比例。</p>
+  <h3>五位对手</h3>${agents.slice(1).map(([n,t],i)=>'<div class="entry">'+avatar(i+1)+n+'<span>'+t+'</span></div>').join('')}`)
+}
+function settings() {
+  const choice=(key,title,opts)=>'<h3>'+title+'</h3><div class="choices">'+opts.map(([v,t])=>'<button data-do="'+key+'" data-value="'+v+'" class="'+(config[key]===v?'chosen':'')+'">'+t+'</button>').join('')+'</div>'
+  show('训练设置',choice('depth','每手起始筹码 · 下一手生效',[[40,'40 BB'],[100,'100 BB'],[200,'200 BB']])+choice('speed','对手行动速度',[[900,'慢速'],[470,'标准'],[100,'快速']])+choice('mode','教练提示',[[1,'实时建议'],[0,'仅复盘']])+'<p>每手重置筹码并轮换庄位。仅使用虚拟筹码。快捷键 F 弃牌、C 过牌或跟注、R 下注或加注。</p><button class="subtle full" data-do="rules">评分与策略说明</button>')
+  document.querySelectorAll('[data-do=mode]').forEach(b=>b.classList.toggle('chosen',!!+b.dataset.value===config.hints))
+}
+function skip() {
+  clearTimeout(timer)
+  while(!g.done&&g.turn!==0) act(g,...bots[g.turn].decide(observe(g)))
+  run()
+}
+const actions={
+  train:()=>modal.close(),history:historyPanel,review:i=>review(+i),stats,rules,settings,close:()=>modal.close(),
+  hints:()=>{config.hints=!config.hints;coaching();dock()},
+  mode:v=>{config.hints=!!+v;settings();coaching();dock()},
+  speed:v=>{config.speed=+v;settings()},depth:v=>{config.depth=+v;settings()},
+  audio:()=>{config.sound=!config.sound;header();tone(600)},
+  account:()=>auth(),login:()=>auth(),register:()=>auth(true),
+  logout:async()=>{await writing;vault=null;records=[];session=[];modal.close();next(1)},
+  expand:()=>document.body.classList.toggle('focus'),
+  log:()=>show('本手行动记录',logHTML(g.log,g.players)),
+  next:()=>next(g.id+1),size:t=>setSize(sizeOf(t)),skip,
+  fold:()=>human('fold'),call:()=>human('call'),raise:()=>human('raise')
+}
+document.addEventListener('click',e=>{
+  const button=e.target.closest('[data-do]')
+  if(!button) return
+  e.preventDefault()
+  if(config.sound&&window.AudioContext) ctx??=new AudioContext()
+  actions[button.dataset.do](button.dataset.value)
+})
+modal.addEventListener('click',e=>{if(e.target===modal)modal.close()})
+document.addEventListener('keydown',e=>{
+  if(modal.open||e.target.matches('input')||e.repeat||e.altKey||e.metaKey||e.ctrlKey) return
+  const key=e.key.toLowerCase()
+  if(key==='escape') document.body.classList.remove('focus')
+  if(['f','c','r'].includes(key)) human({f:'fold',c:'call',r:'raise'}[key])
+})
+next(1)
+
