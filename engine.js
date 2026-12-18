@@ -138,6 +138,22 @@ function simulate(v,model,sizes,n,rng) {
   const {rows,others}=model, m=others.length
   const samplers=others.map(cumulative), probs=responses(v,rows,sizes)
   const money=sizes.map(()=>0), paid=sizes.map(()=>0)
+  // Precompute which pots the acting player can win against short callers.
+  const layers=sizes.map(target=>{
+    if(m<=1||!v.opponents.some(o=>o.stack+o.bet<target)) return null
+    const commit=v.total-v.bet+target
+    const caps=v.opponents.map(o=>Math.min(commit,o.stack+o.total))
+    const levels=[...new Set([...caps,commit])].sort((a,b)=>a-b)
+    let prev=0
+    return levels.map(limit=>{
+      const from=prev
+      prev=limit
+      const width=limit-from
+      const dead=(v.folded||[]).reduce((sum,n)=>sum+clip(n-from,0,width),0)
+      const base=width+dead
+      return {base,width,limit,from}
+    })
+  })
   const inPlay=new Uint8Array(52), picks=new Int32Array(m), results=new Int8Array(m)
   const rolls=new Float64Array(m), board=v.board.slice()
   for(const c of [...v.hand,...v.board]) inPlay[c]=1
@@ -157,6 +173,26 @@ function simulate(v,model,sizes,n,rng) {
     for(let k=0;k<sizes.length;k++) {
       const target=sizes[k], invest=target-v.bet
       let share=1, extra=0
+      if(layers[k]) {
+        let payout=0,matched=false
+        for(const {base,width,limit,from} of layers[k]) {
+          let pool=base,split=1
+          for(let j=0;j<m;j++) {
+            const o=v.opponents[j], follows=rolls[j]<probs[j][picks[j]][k]
+            const paidTo=follows?Math.min(o.total+o.stack,v.total+invest):o.total
+            pool+=clip(paidTo-from,0,width)
+            if(follows&&paidTo>=limit) {
+              matched=true
+              if(results[j]<0) split=0
+              else if(!results[j]&&split) split++
+            }
+          }
+          if(split) payout+=pool/split
+        }
+        money[k]+=w*(payout-invest)
+        if(matched) paid[k]+=w
+        continue
+      }
       for(let j=0;j<m;j++) {
         const chance=probs[j][picks[j]][k]
         if(m===1) {
@@ -222,7 +258,7 @@ function pre(v,eq,loose,aggression) {
   const read=v.opponents.find(o=>o.read)?.read
   let enter,raise,amount
   if(!v.raises) {
-    const opening=openings[v.pos]+loose*.38+.88*(read?.steal||0)
+    const opening=openings[v.pos]+(v.count===2&&v.pos==='BTN'?.85:0)+loose*.38+.88*(read?.steal||0)
     enter=clip(.7+(opening-t)*.72+margin)
     if(!v.cost) enter=1
     const flat=limpers?.22:v.pos==='SB'?.32:0
@@ -325,6 +361,17 @@ export function evaluate(v,loose=0,aggro=0,rng=entropy()) {
   if(v.street===3&&v.opponents.length===1) {
     const {rows,hero,own,others}=model
     const game=riverGame(rows,hero,own,others[0],v,sizes,first)
+    if(!sizes.length) {
+      let win=0,tie=0,total=0
+      for(let i=0;i<rows.length;i++) {
+        const r=rows[i]
+        if(v.hand.includes(r.a)||v.hand.includes(r.b)) continue
+        total+=others[0][i]
+        if(rows[hero].value>r.value) win+=others[0][i]
+        else if(rows[hero].value===r.value) tie+=others[0][i]
+      }
+      game.weighted={win:win/total,tie:tie/total}
+    }
     riverResponse(v,model,game,sizes)
     if(game.eq>1-1e-9) {
       game.weights[0]=0

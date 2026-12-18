@@ -6,8 +6,8 @@ export function reviewDraft(h) {
   if(!h.reviews.length) throw Error('本手没有需要复盘的决策')
   const pos=i=>positions.find(p=>p===h.shown[i].pos)
   const lines=[
-    '请用中文复盘这手六人桌无限注德州练习。逐街只用当时已知信息，重点讲最值得改进的一步、底池赔率、对手范围和替代打法。标明估算，勿编造求解器频率。只需文字回复。',
-    '单位 BB，盲注 0.5/1，每人起始 '+Number(h.depth)+'。我在 '+pos(0)+'，手牌 '+h.hand.map(face).join(' ')+'。跟注记补入量，加注记总额。'
+    '请用中文复盘这手'+(h.count?h.count+'人桌':'六人桌')+'无限注德州练习。逐街只用当时已知信息，重点讲最值得改进的一步、底池赔率、对手范围和替代打法。标明估算，勿编造求解器频率。只需文字回复。',
+    '单位 BB，盲注 0.5/1，'+(h.starting?'起始筹码 '+h.starting.map((s,i)=>s?pos(i)+' '+bb(s):'').filter(Boolean).join('、'):'每人起始 '+Number(h.depth))+'。我在 '+pos(0)+'，手牌 '+h.hand.map(face).join(' ')+'。跟注记补入量，加注记总额。'
   ]
   let decisions=0, street=-1
   for(const e of h.log) {

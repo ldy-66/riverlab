@@ -77,39 +77,59 @@ function pay(p,n) {
   p.bet+=n
   p.total+=n
 }
-export function deal(id=1,depth=100) {
-  const cards=shuffle(), button=(id+2)%6
-  const players=Array.from({length:6},(_,i)=>({
-    i,pos:positions[(i-button+6)%6],stack:depth*100,bet:0,total:0,out:false,acted:null,hand:[],last:''
+export function deal(id=1,depth=100,state=null) {
+  const cards=shuffle(), starting=state?.stacks.slice()??Array(6).fill(depth*100)
+  const alive=starting.map((n,i)=>n>0?i:-1).filter(i=>i>=0)
+  if(!starting[0]||alive.length<2) throw Error('本场已结束')
+  const count=alive.length
+  const nextSeat=after=>alive.find(i=>i>after)??alive[0]
+  // When play becomes heads-up, advance the big blind first so the same
+  // seat never pays it twice. The button posts the small blind and acts first.
+  const button=!state?(id+2)%6:count===2?nextSeat(nextSeat(state.big)):nextSeat(state.button)
+  const small=count===2?button:nextSeat(button), big=nextSeat(small)
+  const order=alive.slice(alive.indexOf(button)).concat(alive.slice(0,alive.indexOf(button)))
+  const labels=count===2?['BTN','BB']:['BTN','SB','BB',...positions.slice(9-count)]
+  const players=starting.map((stack,i)=>({
+    i,pos:labels[order.indexOf(i)]??'',stack,bet:0,total:0,out:!stack,eliminated:!stack,acted:null,hand:[],last:''
   }))
-  for(let r=0;r<2;r++) for(let j=1;j<=6;j++) players[(button+j)%6].hand.push(cards.pop())
-  const g={id,depth,players,button,cards,board:[],street:0,current:100,step:100,raises:0,log:[],reviews:[],turn:(button+3)%6}
-  for(const d of [1,2]) {
-    const p=players[(button+d)%6]
-    pay(p,d*50)
-    g.log.push({i:p.i,street:0,text:d===1?'小盲':'大盲',amount:p.bet,kind:'blind'})
+  for(let r=0;r<2;r++) for(let j=1;j<=count;j++) players[order[j%count]].hand.push(cards.pop())
+  const g={id,depth,starting,count,players,button,small,big,cards,board:[],street:0,current:100,step:100,raises:0,
+    match:state?.match??id,handNo:(state?.handNo??0)+1,log:[],reviews:[],turn:big}
+  for(const i of [small,big]) {
+    const p=players[i]
+    pay(p,Math.min(p.stack,i===small?50:100))
+    if(!p.stack) p.last='全下'
+    g.log.push({i,street:0,text:i===small?'小盲':'大盲',amount:p.bet,kind:'blind'})
   }
+  advance(g)
   return g
+}
+export function nextHand(g) {
+  if(!g.done||g.over) throw Error('无法继续下一手')
+  return deal(g.id+1,g.depth,{...g,stacks:g.players.map(p=>p.stack)})
 }
 export function options(g) {
   const p=g.players[g.turn], max=p.stack+p.bet, cost=Math.min(p.stack,g.current-p.bet)
   const min=Math.min(max,g.current+g.step)
   const canRaise=max>g.current && (p.acted===null||g.current-p.acted>=g.step)
     && g.players.some(o=>o!==p&&!o.out&&o.stack+o.bet>g.current)
-  return {cost,min,max,canRaise,current:g.current,bet:p.bet,pot:pot(g)}
+  // An all-in caller cannot win chips above their own total contribution.
+  const eligible=g.players.reduce((s,o)=>s+Math.min(o.total,p.total+p.stack),0)
+  return {cost,min,max,canRaise,current:g.current,bet:p.bet,pot:eligible}
 }
 // Only public information and the acting player's own cards cross the agent boundary.
 export function observe(g) {
   const p=g.players[g.turn]
   const actions=i=>g.log.filter(e=>e.i===i&&e.kind!=='blind').map(({compute,...action})=>action)
-  return {...options(g),pos:p.pos,hand:p.hand.slice(),board:g.board.slice(),street:g.street,
+  return {...options(g),count:g.count,total:p.total,folded:g.players.filter(o=>o.out&&o.total).map(o=>o.total),
+    side:active(g).length>2&&active(g).some(o=>!o.stack||o.stack+o.bet<g.current),pos:p.pos,hand:p.hand.slice(),board:g.board.slice(),street:g.street,
     raises:g.raises,actions:actions(p.i),
     opponents:active(g).filter(o=>o!==p).map(o=>({
-      pos:o.pos,stack:o.stack,bet:o.bet,actions:actions(o.i)
+      pos:o.pos,stack:o.stack,total:o.total,bet:o.bet,actions:actions(o.i)
     }))}
 }
-export function act(g,kind,amount) {
-  if(g.done) throw Error('手牌已结束')
+export function act(g,kind,amount,showAction=false) {
+  if(g.done||g.waiting) throw Error('当前不能行动')
   const p=g.players[g.turn], o=options(g)
   if(kind==='fold'&&o.cost) {
     p.out=true
@@ -125,14 +145,17 @@ export function act(g,kind,amount) {
     g.raises++
   } else throw Error('无效操作')
   if(!p.stack) p.last='全下'
-  g.log.push({i:p.i,street:g.street,kind,text:p.last,pot:o.pot,cost:o.cost,facing:o.current,amount:kind==='raise'?p.bet:kind==='call'?o.cost:0})
+  g.log.push({i:p.i,street:g.street,kind,text:p.last,streetBet:p.bet,pot:o.pot,cost:o.cost,facing:o.current,amount:kind==='raise'?p.bet:kind==='call'?o.cost:0})
   p.acted=g.current
-  advance(g)
+  if(showAction) g.waiting=true
+  else advance(g)
 }
-function advance(g) {
+export function advance(g,showBoard=false) {
+  g.waiting=false
   while(true) {
     const live=active(g), able=live.filter(p=>p.stack>0)
     if(live.length===1) return settle(g)
+    if(able.length===1) g.current=Math.max(...live.map(p=>p.bet))
     for(let j=1;j<=6;j++) {
       const p=g.players[(g.turn+j)%6]
       if(!p.out&&p.stack&&(p.bet<g.current||p.acted===null&&able.length>1)) {
@@ -152,6 +175,7 @@ function advance(g) {
       p.acted=null
       if(!p.out) p.last=p.stack?'':'全下'
     }
+    if(showBoard&&able.length<=1) {g.waiting=true;return}
   }
 }
 export function settle(g) {
@@ -181,6 +205,9 @@ export function settle(g) {
   g.winners=[...new Set(g.awards.map(a=>a.i))]
   g.showdown=live.length>1
   g.done=true
-  g.net=g.players[0].stack-g.depth*100
+  g.net=g.players[0].stack-g.starting[0]
+  g.remaining=g.players.filter(p=>p.stack>0).length
+  g.over=!g.players[0].stack||g.remaining===1
+  g.busted=g.players.filter(p=>!p.eliminated&&!p.stack).map(p=>p.i)
   g.turn=-1
 }

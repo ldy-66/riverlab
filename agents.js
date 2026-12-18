@@ -10,7 +10,8 @@ const clamp=(v,lo=0,hi=1)=>Math.min(hi,Math.max(lo,v))
 const random=()=>crypto.getRandomValues(new Uint32Array(1))[0]/2**32
 
 // Sample unknown opponents without replacement. Never query the dealt deck.
-export function equity(v,n) {
+export function equity(v,n,detail={}) {
+  const outcomes=Array(v.opponents.length+2).fill(0)
   const known=[...v.hand,...v.board], pool=deck.filter(c=>!known.includes(c))
   const limits=v.opponents.map(o=>{
     const pre=o.actions.filter(a=>!a.street)
@@ -47,8 +48,10 @@ export function equity(v,n) {
       if(other>hero) {shares=0;break}
       if(other===hero) shares++
     }
+    outcomes[shares]++
     if(shares) sum+=1/shares
   }
+  Object.assign(detail,{outcomes,n,opponents:v.opponents.length})
   return sum/n
 }
 
@@ -89,7 +92,7 @@ function distribution(fold,raise) {
 function preflop(v,eq,loose,aggro) {
   const t=tier(v.hand), price=v.cost/(v.pot+v.cost)
   if(!v.raises) {
-    const lim=openings[v.pos]+loose
+    const lim=openings[v.pos]+loose+(v.count===2&&v.pos==='BTN'?.85:0)
     const enter=clamp(.69+(lim-t)*.65,0,1)
     const limped=v.opponents.some(o=>o.actions.length)
     if(!v.cost) return distribution(0,enter*(.75+aggro))
@@ -127,11 +130,12 @@ function postflop(v,eq,target,loose,aggro) {
 export const actionName=(v,k)=>k==='raise'?(v.current?'加注':'下注'):k==='call'?(v.cost?'跟注':'过牌'):'弃牌'
 export const best=m=>Object.keys(m).sort((a,b)=>m[b]-m[a])[0]
 function policy(v,n,loose=0,aggro=0) {
-  const eq=!v.street&&n<200&&v.current<1800&&v.cost/(v.pot+v.cost)<=.39?0:equity(v,n)
+  const calc={}
+  const eq=equity(v,n,calc)
   const target=sizing(v)
   const mix=v.street?postflop(v,eq,target,loose,aggro):preflop(v,eq,loose,aggro)
   if(!v.canRaise) {mix.call+=mix.raise;mix.raise=0}
-  return {mix,target,eq:Math.round(eq*1000)/10}
+  return {mix,target,calc,eq:Math.round(eq*1000)/10}
 }
 export const bots=[null,new Player(1,.85,.07),new Player(2,-.55,.055),new Player(3,1.1,-.21),new Player(4,.45,.16),new Player(5,0,0)]
 
@@ -157,7 +161,7 @@ function explain(v,mix,target,eq) {
 // When calling ends the hand, compare the two legal payoffs directly.
 // Equity is pot share, including split pots, with all observed actions weighted.
 function riverCall(v) {
-  const {eq}=evaluate(v)
+  const {eq,weighted}=evaluate(v)
   const gain=(v.pot+v.cost)*eq-v.cost
   const even=Math.abs(gain)<1e-7
   const fold=even?50:gain<0?100:0
@@ -167,7 +171,7 @@ function riverCall(v) {
     (even?'跟注与弃牌的估算收益相同。':
       '跟注需补 '+bb(v.cost)+' BB，比弃牌'+(split?'':'预计')+(gain>0?'多得':'少得')+' '+
       (delta?bb(Math.abs(delta)):'不足 0.01')+' BB。')
-  return {eq:Math.round(eq*1000)/10,mix:{raise:0,call:100-fold,fold},target:v.max,reason,callEV:delta}
+  return {eq:Math.round(eq*1000)/10,mix:{raise:0,call:100-fold,fold},target:v.max,reason,callEV:delta,calc:{weighted,n:990,opponents:1}}
 }
 
 export class Coach {
@@ -175,6 +179,7 @@ export class Coach {
     const terminal=v.street===3&&v.opponents.length===1&&v.cost>0&&!v.canRaise
     const result=terminal?riverCall(v):policy(v,1800)
     const {mix,target,eq}=result
+    result.calc.side=!!v.side
     return {...result,allowRaise:v.canRaise,price:Math.round(v.cost/(v.pot+v.cost)*1000)/10,reason:result.reason??explain(v,mix,target,eq),
       board:v.board,street:v.street,current:v.current,cost:v.cost,pot:v.pot,bet:v.bet}
   }

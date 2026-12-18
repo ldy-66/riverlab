@@ -198,6 +198,26 @@ details{margin:20px 0}summary{cursor:pointer}
 .memory-tip{margin:12px 0 0;color:#aaaac1}
 .reads summary{color:var(--accent);font-weight:600}
 @media(max-width:520px){.op-tabs{--size:34px;gap:4px}.op-tabs button,.read-row{font-size:12px}.read-row.legend{font-size:11px}.read-card{padding:12px}.read-card p,.memory-tip{font-size:12px}.read-card strong{font-size:13px}}
+.bet{background:#181127ed;border:1px solid #9683bb;border-radius:30px;padding:4px 10px 5px;font-size:clamp(13px,1.6cqw,18px);box-shadow:0 2px 8px #100b25a6;color:#fff;line-height:1.35;white-space:nowrap;z-index:1}
+.bet small{font-size:.72em;color:#dcd3f3}
+.bet.newest{color:#fff1c8;background:#583712;border-color:#ffcf72;box-shadow:0 0 0 2px #ffc35352,0 3px 12px #0c071a80}
+.bet.newest.raise{background:#ffcc67;color:#301905;text-shadow:none;box-shadow:0 0 18px #f5a94166}
+.bet.newest small{color:inherit}
+.bet.newest.call{background:#103b34;border-color:#55e2ae;color:#93ffdb}
+.status.recent{top:calc(100% + 4px);padding:1px 10px;border-radius:8px;background:#272435;color:white}
+.status.recent.raise{background:#ffcb64;color:#331e09;font-weight:700}
+.status.recent.call{background:#115047;color:#99ffdd}
+.announce{--size:42px;display:flex;align-items:center;gap:13px;font-size:18px;color:#dbdbe8;font-weight:600}
+.announce.raise{color:#ffd37b;font-size:21px}.announce.call{color:var(--green)}
+.flow .entry:last-child{background:#aa95e514;border-radius:8px;padding:0 6px}
+.flow .entry:last-child .purple{color:#ffd37b}
+.lesson{margin:12px 0;background:#191d27;padding:12px 14px;border:1px solid #353848;border-radius:10px;line-height:1.8;font-size:13px;color:#c1c4d6}
+.lesson>b{color:#cbb9ff;font-size:14px}.lesson div b{color:#83e6cc}.lesson div{margin-top:4px}
+.round-heading{background:#2a253d;border-radius:9px;padding:10px 13px;font-size:14px;color:#d6c6ff}
+@media (prefers-reduced-motion:no-preference){
+ .bet.newest.raise,.bet.newest.call{animation:bet-in .32s ease-out}
+ @keyframes bet-in{from{scale:1.13;opacity:.5}to{scale:1;opacity:1}}
+}
 #toast{position:fixed;bottom:3%;left:50%;transform:translate(-50%,20px);background:#3d3656;border-radius:12px;padding:12px 20px;opacity:0;pointer-events:none;transition:.25s;z-index:5}
 #toast.show{transform:translate(-50%,0);opacity:1}
 @media(max-height:850px),(max-width:1200px){
@@ -267,10 +287,16 @@ details{margin:20px 0}summary{cursor:pointer}
  .s0 .hole{--w:min(13cqw,13.2cqh)}
  .seat:not(.s0) .hole:has(.card){--w:min(7cqw,7.6cqh)}
  .board{--w:min(12cqw,13cqh)}
- .b1,.b2{--x:34%}.b4,.b5{--x:66%}
+ .b1,.b2{--x:25%}.b4,.b5{--x:75%}
  .b3{--y:23%;--x:65%}.b0{--x:74%;--y:83%}
- .b1,.b5{--y:64%}.b2,.b4{--y:32%}
- .chip{width:13px;height:13px}.bet,.status{font-size:10px;gap:3px}
+ .b1,.b5{--y:61%}.b2,.b4{--y:34%}
+ .chip{width:13px;height:13px}.status{font-size:10px;gap:3px}
+ .bet{font-size:12px;gap:4px;padding:3px 6px}
+ .bet small{display:none}
+ .announce,.announce.raise{--size:32px;gap:8px;font-size:15px}
+ .waiting{gap:6px}.waiting .subtle{padding:0 8px;font-size:12px}
+ .round-heading{font-size:12px}
+ .lesson{padding:10px;font-size:12px}
  .dealer{width:17px;height:17px;font-size:10px;right:-20px}
  .s4 .dealer,.s5 .dealer{left:-20px}
  .phase{font-size:10px;padding:1px 4px}.table-top{gap:6px}

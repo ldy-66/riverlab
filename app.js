@@ -1,6 +1,8 @@
-import {deal,act,observe,options,pot,bb,streets,face,category,round} from './poker.js'
+import {deal,nextHand,advance,act,observe,options,pot,bb,streets,face,category,round} from './poker.js'
 import {agents,bots,Coach,actionName,best,combo} from './agents.js'
-import {openVault,persist} from './vault.js'
+import {openVault} from './vault.js'
+import {commit,resume} from './progress.js'
+import {oddsLesson} from './odds.js'
 import {icon} from './icons.js'
 import {opponentView,profile,metrics,styles,adjustment} from './memory.js'
 import {reviewDraft,draftLink} from './review-draft.js'
@@ -26,7 +28,7 @@ const cards=h=>h.map(card).join('')
 const label=(a,k,amount)=>actionName(a,k)+(amount?' '+bb(amount)+' BB':'')
 const recommendation=a=>label(a,best(a.mix),best(a.mix)==='raise'?a.target:best(a.mix)==='call'?a.cost:0)
 let g,analysis,records=[],session=[],vault=null,timer,toastTimer,ctx,writing=Promise.resolve()
-const config={speed:470,depth:100,sound:true,hints:true,learn:true}
+const config={speed:1450,sound:true,hints:true,learn:true}
 const notify=s=>{
   $('#toast').textContent=s
   $('#toast').classList.add('show')
@@ -44,27 +46,50 @@ function tone(freq) {
   osc.start()
   osc.stop(ctx.currentTime+.15)
 }
-function next(id) {
+function cancelTurn() {
   clearTimeout(timer)
   ticket++
   pending=null
   accelerated=false
-  g=deal(id,config.depth)
+}
+function next(id) {
+  cancelTurn()
+  const continuing=g?.done&&!g.over
+  g=continuing?nextHand(g):deal(id)
+  if(!continuing) session=[]
   analysis=null
   tone(520)
   run()
 }
+function save(hand=null) {
+  if(!vault) return
+  const owner=vault, snapshot=structuredClone({g,analysis})
+  writing=writing.then(()=>commit(owner,snapshot,hand)).catch(e=>notify('未保存。'+e.message))
+}
+function restore(state) {
+  cancelTurn()
+  if(!state) {
+    g=null
+    next((records[0]?.id||0)+1)
+    return
+  }
+  g=state.g
+  analysis=state.analysis
+  session=records.filter(h=>h.match===g.match)
+  run(true)
+}
 function finish() {
   const h={id:g.id,when:Date.now(),depth:g.depth,pos:g.players[0].pos,hand:g.players[0].hand,board:g.board,net:g.net,
+    handNo:g.handNo,match:g.match,starting:g.starting,count:g.count,over:g.over,remaining:g.remaining,
+    stacks:g.players.map(p=>p.stack),seats:g.players.map(p=>p.pos),busted:g.busted,
     reviews:g.reviews,score:mean([g]),log:g.log,winners:g.winners,pot:pot(g),shown:g.players.map(p=>({i:p.i,pos:p.pos,hand:p.i===0||g.showdown&&!p.out?p.hand:[]}))}
-  session.unshift({net:h.net,reviews:h.reviews.map(r=>({score:r.score}))})
-  records=[h,...records].slice(0,300)
-  const owner=vault, list=records
-  if(owner) writing=writing.then(()=>persist(owner,list)).catch(e=>notify('未保存。'+e.message))
+  session.unshift(h)
+  records.unshift(h)
+  save(h)
   tone(g.net>0?880:320)
 }
 let worker,ticket=0,accelerated=false,pending=null
-function requestMove() {
+function requestMove(immediate=false) {
   const id=++ticket, seat=g.turn, view=opponentView(g,records,config.learn), start=performance.now()
   const accept=move=>{
     if(id!==ticket||g.turn!==seat||g.done) return
@@ -72,12 +97,12 @@ function requestMove() {
       if(id!==ticket) return
       pending=null
       const [kind,amount,info]=move
-      act(g,kind,amount)
+      act(g,kind,amount,true)
       g.log.at(-1).compute=info
       if(!g.players[0].out) tone(245)
       run()
     }
-    const pause=accelerated?0:g.players[0].out?45:config.speed
+    const pause=accelerated||immediate?0:Math.min(900,config.speed)
     timer=setTimeout(pending,Math.max(0,pause-(performance.now()-start)))
   }
   function fallback() {
@@ -92,20 +117,33 @@ function requestMove() {
     worker.postMessage({ticket:id,seat,view})
   } catch {fallback()}
 }
-function run() {
-  if(g.done||!g.turn) accelerated=false
-  if(g.done) finish()
-  else if(!g.turn) analysis=coach.analyze(observe(g))
-  else requestMove()
+function run(resuming=false,immediate=false) {
+  if(g.done) {
+    accelerated=false
+    if(!resuming) finish()
+  } else if(g.waiting) {
+    // Keep the latest bet visible before clearing a street or paying the pot.
+    pending=()=>{
+      pending=null
+      const street=g.street
+      advance(g,true)
+      run(false,g.street===street)
+    }
+    timer=setTimeout(pending,accelerated?0:config.speed)
+  } else if(!g.turn) {
+    accelerated=false
+    analysis??=coach.analyze(observe(g))
+  } else requestMove(immediate)
+  if(!g.done&&!resuming) save()
   display()
 }
 function human(k) {
-  if(g.turn!==0||g.done||modal.open) return
+  if(g.turn!==0||g.done||g.waiting||!analysis||modal.open) return
   const amount=amountValue()
   if(k==='raise'&&(!options(g).canRaise||!validAmount(amount))) return notify('请在允许范围内输入金额')
   if(k==='fold'&&!analysis.cost) return
   const review=coach.grade(analysis,k,amount)
-  act(g,k,amount)
+  act(g,k,amount,true)
   g.reviews.push(review)
   analysis=null
   tone(390)
@@ -118,25 +156,29 @@ function header() {
   sound.title=config.sound?'关闭音效':'开启音效'
 }
 function seat(p) {
-  const i=p.i, hero=!i, turn=g.turn===i, win=g.done&&g.winners.includes(i)
+  if(p.eliminated) return ''
+  const i=p.i, hero=!i, turn=!g.waiting&&g.turn===i, win=g.done&&g.winners.includes(i)
   const show=hero||g.done&&g.showdown&&!p.out
   const hand=show?cards(p.hand):'<i class="back"></i><i class="back"></i>'
+  const recent=g.log.at(-1)
+  const highlight=!g.done&&recent.i===i&&recent.street===g.street
   const status=win?'获胜':turn?(hero?'轮到你':'思考中'):p.last
   return `<div class="seat s${i} ${turn?'on':''} ${p.out?'out':''} ${win?'won':''}" title="${agents[i][1]}">
     <div class="hole">${hand}</div>
-    <div class="tag">${hero?avatar(i):'<button class="inspect" data-do="memory" data-value="'+i+'" title="查看 '+name(i)+' 的记忆" aria-label="查看 '+name(i)+' 的记忆">'+avatar(i)+'</button>'}<div><b>${name(i)}<small>${p.pos}</small></b><strong>${bb(p.stack)} <small>BB</small></strong></div></div>
+    <div class="tag">${hero?avatar(i):'<button class="inspect" data-do="memory" data-value="'+i+'" title="查看 '+name(i)+' 的记忆" aria-label="查看 '+name(i)+' 的记忆">'+avatar(i)+'</button>'}<div><b>${name(i)}<small>${g.count===2&&i===g.button?'SB':p.pos}</small></b><strong>${bb(p.stack)} <small>BB</small></strong></div></div>
     ${g.button===i?'<span class="dealer">D</span>':''}
-    ${status?'<span class="status">'+status+'</span>':''}
-    </div>${p.bet&&!g.done?'<div class="bet b'+i+'">'+chip+bb(p.bet)+'</div>':''}`
+    ${status?'<span class="status '+(highlight?'recent '+recent.kind:'')+'">'+status+'</span>':''}
+    </div>${p.bet&&!g.done?'<div class="bet b'+i+(highlight?' newest '+recent.kind:'')+'">'+chip+bb(p.bet)+' <small>BB</small></div>':''}`
 }
 function display() {
   header()
-  $('#number').textContent='手牌 '+num(g.id)
+  $('#count').textContent=(g.done?g.remaining:g.count)+' 人'
+  $('#number').textContent='第 '+g.handNo+' 手'
   $('#players').innerHTML=g.players.map(seat).join('')
   $('#center').innerHTML=`<div class="pot"><span class="stack">${chip.repeat(3)}</span>底池 <b>${bb(pot(g))} BB</b></div>
     <div class="board">${Array.from({length:5},(_,i)=>card(g.board[i])).join('')}</div>`
   $('.phase').textContent=g.done?(g.showdown?'摊牌':'本手结束'):streets[g.street]
-  $('#session').innerHTML=`<h3>${icon('chart')}本次训练<button class="memory-link" data-do="memory" data-value="1">对手记忆</button><button class="icon" data-do="stats" title="训练统计">${icon('right')}</button></h3>
+  $('#session').innerHTML=`<h3>${icon('chart')}本场战绩<button class="memory-link" data-do="memory" data-value="1">对手记忆</button><button class="icon" data-do="stats" title="训练统计">${icon('right')}</button></h3>
     <div class="metrics"><div>已打手数<b>${session.length}</b></div><div>平均评分<b class="purple">${mean(session)}</b></div><div>净赢筹码<b class="${color(net(session))}">${signed(net(session))} <small>BB</small></b></div></div>`
   dock()
   coaching()
@@ -159,7 +201,7 @@ function coaching() {
     const h=records[0]
     html+='<div class="advice"><span>决策评分</span><strong>'+h.score+' <small>/ 100</small></strong></div><p>'+coach.summarize(h.reviews)+'</p><button class="subtle full" data-do="review" data-value="0">查看本手复盘 '+icon('right')+'</button>'
   } else if(!config.hints) html+='<p>已隐藏实时提示。牌局结束后可查看评分与建议。</p>'
-  else if(!analysis) html+='<p><span class="pulse"></span> 正在观察其他玩家的行动…</p>'
+  else if(!analysis) html+='<p><span class="pulse"></span> 正在观察牌桌行动…</p>'
   else {
     const a=analysis
     html+=`<div class="advice"><span>${a.callEV===undefined?'GTO 近似建议':'河牌收益比较'} <button class="icon" data-do="rules" title="评分与策略说明">${icon('info')}</button></span><strong class="${best(a.mix)}">${recommendation(a)}</strong></div>
@@ -173,12 +215,20 @@ function dock() {
   const el=$('#dock')
   if(g.done) {
     const w=g.players[g.winners[0]]
-    el.innerHTML=`<div class="ended"><div><b>${g.winners.map(name).join('、')}${g.winners.length>1?' 分池':' 赢得底池'} · ${bb(pot(g))} BB</b><p>${g.showdown?category([...w.hand,...g.board]):'其余玩家弃牌'}　你的净收益 ${balance(g.net)}</p></div>
-      <button class="subtle" data-do="review" data-value="0">本手复盘</button><button class="primary" data-do="next">下一手 ${icon('arrow')}</button></div>`
+    const label=g.over?(g.players[0].stack?'你赢下整桌 · 600 BB':'你已出局 · 本场结束'):
+       g.winners.map(name).join('、')+(g.winners.length>1?' 分池':' 赢得底池')+' · '+bb(pot(g))+' BB'
+    const note=g.over?'共 '+session.length+' 手 · 评分 '+mean(session):
+       g.busted.length?g.busted.map(name).join('、')+' 出局，剩 '+g.remaining+' 人':
+       g.showdown?category([...w.hand,...g.board]):'其余玩家弃牌'
+    el.innerHTML=`<div class="ended"><div><b>${label}</b><p>${note}　${g.over?'本场':'本手'} ${balance(g.over?net(session):g.net)}</p></div>
+      <button class="subtle" data-do="review" data-value="0">本手复盘</button><button class="primary" data-do="next">${g.over?'新开一场':'下一手'} ${icon('arrow')}</button></div>`
     return
   }
   if(!analysis) {
-    el.innerHTML='<div class="waiting"><span class="pulse"></span>'+(g.players[0].out?'正在快速结算…':'等待 '+name(g.turn)+' 行动…')+'<button class="subtle" data-do="skip">快进 '+icon('right')+'</button></div>'
+    const event=g.log.at(-1)
+    const move=g.waiting&&event.street===g.street
+    const action=move?name(event.i)+' · '+event.text+(event.amount?' '+bb(event.amount)+' BB':''):g.waiting?'发出'+streets[g.street]:'等待 '+name(g.turn)+' 行动…'
+    el.innerHTML='<div class="waiting"><div class="announce '+(move?event.kind:'')+'" role="status">'+(move?avatar(event.i):'<span class="pulse"></span>')+action+'</div><button class="subtle" data-do="skip">快进 '+icon('right')+'</button></div>'
     return
   }
   const o=options(g),a={...analysis,target:config.hints?analysis.target:Math.max(o.min,Math.min(o.max,o.current+round((o.pot+o.cost)*.5)))}
@@ -217,18 +267,30 @@ function setSize(n) {
   $('#amount').value=bb(amount)
   syncSize(amount)
 }
+// Freeze play while reading a hand or switching accounts.
+let pausedGame
+modal.addEventListener('close',()=>{
+  if(modal.open) return
+  const previous=pausedGame
+  pausedGame=null
+  if(previous===g) run(true)
+})
 function show(title,body,wide=false) {
+  if(!modal.open&&!g.done&&!analysis) {
+    pausedGame=g
+    cancelTurn()
+  }
   modal.className=wide?'wide':''
   modal.innerHTML='<div class="modalTitle"><h2>'+title+'</h2><button class="icon" data-do="close" title="关闭">'+icon('close')+'</button></div><div class="content">'+body+'</div>'
   if(!modal.open) modal.showModal()
   $('.content').scrollTop=0
 }
 function auth(create=false) {
-  if(vault) return show('本机账号','<h3>'+icon('user')+vault.name+'</h3><p>本浏览器已保存 '+records.length+' 手牌局。请勿清除本站数据。</p><button class="subtle full" data-do="logout">退出登录</button>')
+  if(vault) return show('本机账号','<h3>'+icon('user')+vault.name+'</h3><p>已记录 '+records.length+' 手，平均评分 '+mean(records)+' 分。退出后重新登录可继续本场。请勿清除浏览器数据。</p><button class="subtle full" data-do="logout">退出登录</button>')
   show(create?'注册本机账号':'登录本机账号',`<form id="auth">
     <label>账号<input name="user" placeholder="2–16 位中文、字母、数字或下划线" maxlength="16" autocomplete="username" required></label>
-    <label>本地密码<input name="password" placeholder="至少 8 位，请使用独立密码" type="password" minlength="8" maxlength="128" autocomplete="${create?'new':'current'}-password" required></label>
-    <p>账号与最近 300 手牌局仅保存在当前浏览器。密码不会上传，忘记密码或清除数据后无法找回。${records.length?(create?'注册会导入当前游客记录。':'登录会替换本次游客记录。'):''}</p>
+    <label>本地密码<input name="password" placeholder="${create?'至少 8 位，请使用独立密码':'输入本机账号密码'}" type="password" minlength="${create?8:1}" maxlength="128" autocomplete="${create?'new':'current'}-password" required></label>
+    <p>账号、得分和牌局仅保存在当前浏览器。密码不会上传，忘记密码或清除数据后无法找回。${records.length?(create?'注册会导入当前游客记录。':'登录会替换本次游客记录。'):''}</p>
     <div id="error"></div><button type="submit" class="primary full">${create?'注册并登录':'登录'}</button>
     <button type="button" class="text full" data-do="${create?'login':'register'}">${create?'已有账号，去登录':'没有账号？注册本机账号'}</button>
   </form>`)
@@ -239,32 +301,45 @@ function auth(create=false) {
     try {
       const user=form.user.value.trim()
       if(!/^[\u4e00-\u9fa5a-zA-Z0-9_]{2,16}$/.test(user)) throw Error('请检查账号格式')
-      const previous=records
-      const {v,history}=await openVault(user,form.password.value,create,previous)
-      if(create&&records!==previous) {
-        history.splice(0,history.length,...records)
-        await persist(v,history)
-      }
+      const {v,history}=await openVault(user,form.password.value,create,records)
+      const progress=await resume(v,history)
       if(!form.isConnected||!modal.open) return
       vault=v
-      records=history
-      if(!create) {session=[];config.learn=true}
       modal.close()
-      if(create) header()
-      else next((records[0]?.id||0)+1)
+      if(create) {save();header()}
+      else {
+        config.learn=true
+        records=progress.records
+        restore(progress.state)
+      }
       notify('已登录 '+v.name)
     } catch(e) {err.textContent=e.message}
     finally {button.disabled=false}
   }
 }
-function historyPanel() {
-  show('牌局复盘',records.length?records.map((h,i)=>`<button class="handrow" data-do="review" data-value="${i}">
-    <span>${num(h.id)}<small>${new Date(h.when).toLocaleDateString()}</small></span>
-    <div class="mini">${cards(h.hand)}</div><span>${h.pos}</span>${balance(h.net)}<b>${h.score} 分</b>${icon('right')}</button>`).join(''):'<p>完成一手牌后，这里会显示你的决策和评分。</p>',true)
+function historyPanel(page=0) {
+  const first=Number(page||0)*50
+  let last
+  const list=records.slice(first,first+50).map((h,j)=>{
+    const key=h.match||'legacy'
+    let title=''
+    if(last!==key) {
+      const round=records.filter(r=>r.match===h.match)
+      const end=round[0]
+      const state=end.over?(end.stacks[0]?'夺冠':'出局'):'进行中'
+      title=h.match?'<h3 class="round-heading">场次 '+num(h.match)+' · '+state+' · '+round.length+' 手 · '+mean(round)+' 分</h3>':'<h3>早期独立手牌</h3>'
+      last=key
+    }
+    return title+`<button class="handrow" data-do="review" data-value="${first+j}">
+    <span>${h.match?'第 '+h.handNo+' 手':num(h.id)}<small>${new Date(h.when).toLocaleDateString()}</small></span>
+    <div class="mini">${cards(h.hand)}</div><span>${h.pos}</span>${balance(h.net)}<b>${h.score} 分</b>${icon('right')}</button>`
+  }).join('')
+  const link=(p,title)=>'<button class="subtle full" data-do="history" data-value="'+p+'">'+title+'</button>'
+  show('牌局复盘',list?(first?link(+page-1,'上一页'):'')+list+(records.length>first+50?link(+page+1,'下一页'):''):'<p>完成一手牌后，这里会显示你的决策和评分。</p>',true)
 }
 function review(i) {
   const h=records[i]
-  show('手牌 '+num(h.id)+' · 复盘',`<div class="summary"><div class="mini">${cards(h.hand)}</div>${h.pos} · ${h.depth} BB ${balance(h.net)}<b>${h.score} 分</b></div>
+  show((h.match?'场次 '+num(h.match)+' · 第 '+h.handNo+' 手':'手牌 '+num(h.id))+' · 复盘',`<div class="summary"><div class="mini">${cards(h.hand)}</div>${h.pos} · ${h.starting?bb(h.starting[0])+' → '+bb(h.stacks[0]):h.depth} BB ${balance(h.net)}<b>${h.score} 分</b></div>
     <p>${coach.summarize(h.reviews)}</p>
     ${h.reviews.length?'<button id="draft" class="subtle full">'+icon('spark')+' 用 Codex 复盘</button>':''}
     ${h.reviews.map(r=>`<div class="decision">
@@ -273,6 +348,7 @@ function review(i) {
       <p>你的选择　<b>${label(r,r.k,r.amount)}</b>　建议　<b class="purple">${recommendation(r)}</b></p>
       ${bars(r)}
       <p>${r.reason}</p>
+      ${oddsLesson(r,h.hand)}
       <small>估算底池份额 ${r.eq}%　动作 −${r.loss} 分　尺度 −${r.sizeLoss} 分</small>
     </div>`).join('')}
     <h3>最终牌面 · ${h.winners.map(name).join('、')}获胜</h3><div class="mini">${cards(h.board)||'未发公共牌'}</div>
@@ -280,7 +356,7 @@ function review(i) {
     <details><summary>完整行动记录</summary>${logHTML(h.log,h.shown)}</details>
     ${learnedNotes(h.log)}
     ${calculationLog(h.log)}
-    <button class="subtle full" data-do="history">全部牌局</button>`,true)
+    <button class="subtle full" data-do="history" data-value="${Math.floor(i/50)}">全部牌局</button>`,true)
   if($('#draft')) $('#draft').onclick=()=>previewDraft(h)
 }
 function previewDraft(h) {
@@ -338,8 +414,8 @@ function memory(i=1) {
       <div class="read-row" data-stat="${key}"><span>${metrics[key][0]}</span>
         <span>${s.hits} / ${s.n}</span>
         <b class="${s.signal&&config.learn?'purple':''}">${s.n>=3?Math.round(100*s.rate)+'%':'—'}</b></div>`).join('')}
-    <p class="memory-tip">${records.length} 手历史${g.done?'':'及本手已发生的行动'}。同类机会满 3 次后才启用估计，近期行动和直接交手权重更高。河牌大注指至少 75% 底池。</p>
-    <p class="memory-tip">${vault?'重新登录此浏览器的同一账号，可从最近 300 手恢复。':'游客记录刷新后清空。注册本机账号可保留本次记录。'}</p>
+    <p class="memory-tip">${Math.min(records.length,300)} 手历史${g.done?'':'及本手已发生的行动'}。同类机会满 3 次后才启用估计，近期行动和直接交手权重更高。河牌大注指至少 75% 底池。</p>
+    <p class="memory-tip">${vault?'只使用最近 300 手学习。得分和牌局保存在本浏览器。':'游客记录刷新后清空。注册本机账号可保留本次记录。'}</p>
     <button class="subtle full" data-do="settings">训练设置 ${icon('right')}</button>`,true)
 }
 function learnedNotes(log) {
@@ -359,9 +435,10 @@ function stats() {
   const issues=Object.entries(leaks).sort((a,b)=>b[1]-a[1])
   const pct=kind=>records.length?Math.round(records.filter(h=>h.log.some(a=>!a.i&&!a.street&&a.amount>0&&kind.includes(a.kind))).length*100/records.length)+'%':'—'
   const advice={'下注尺度':'先按底池比例确定目标金额，再考虑对手有效筹码。','过度弃牌':'弃牌前先看跟注成本和底池赔率，重点复查盲位防守。','过度激进':'加注前明确哪些更弱牌会跟注，哪些更强牌会弃牌。','错过主动下注':'留意可以从较弱手牌获得价值的下注机会。','跟注过宽':'面对连续加注，重新估计对手的强牌比例。'}
-  show('训练统计',`<p>${vault?vault.name:'游客'} · 最近 ${records.length} 手 · ${reviews.length} 次决策</p>
+  show('训练统计',`<p>${vault?vault.name:'游客'} · 累计 ${records.length} 手 · ${reviews.length} 次决策</p>
     <div class="metrics"><div>平均评分<b>${mean(records)}</b></div><div>主动入池率<b>${pct(['call','raise'])}</b></div><div>翻前加注率<b>${pct(['raise'])}</b></div></div>
     <button class="subtle full" data-do="memory" data-value="1">查看对手记忆 ${icon('right')}</button>
+    <p>已完成 ${records.filter(h=>h.over).length} 场，夺冠 ${records.filter(h=>h.over&&h.stacks[0]).length} 场。每场初始 100 BB。</p>
     <h3>各阶段平均分</h3>${streets.map((s,i)=>{
       const r=reviews.filter(a=>a.street===i)
       return '<div class="bar raise"><span>'+s+'</span><div><i style="width:'+(r.length?avg(r.map(x=>x.score)):0)+'%"></i></div><b>'+avg(r.map(x=>x.score))+'</b></div>'
@@ -378,7 +455,7 @@ function rules() {
 }
 function settings() {
   const choice=(key,title,opts)=>'<h3>'+title+'</h3><div class="choices">'+opts.map(([v,t])=>'<button data-do="'+key+'" data-value="'+v+'" class="'+(config[key]===v?'chosen':'')+'">'+t+'</button>').join('')+'</div>'
-  show('训练设置',choice('depth','每手起始筹码 · 下一手生效',[[40,'40 BB'],[100,'100 BB'],[200,'200 BB']])+choice('speed','对手行动速度',[[900,'慢速'],[470,'标准'],[100,'快速']])+choice('mode','教练提示',[[1,'实时建议'],[0,'仅复盘']])+choice('learning','对手策略',[[1,'针对性学习'],[0,'基础策略']])+'<button class="text" data-do="memory" data-value="1">查看对手记忆 '+icon('right')+'</button><p>切换后从下一次计算生效。基础策略不使用跨手记忆，牌局仍正常保存。</p><p>每手重置筹码并轮换庄位。仅使用虚拟筹码。快捷键 F 弃牌、C 过牌或跟注、R 下注或加注。</p><button class="subtle full" data-do="rules">评分与策略说明</button>')
+  show('训练设置',choice('speed','每次行动停留时间',[[2300,'2.3 秒'],[1450,'1.45 秒'],[800,'0.8 秒']])+choice('mode','教练提示',[[1,'实时建议'],[0,'仅复盘']])+choice('learning','对手策略',[[1,'针对性学习'],[0,'基础策略']])+'<button class="text" data-do="memory" data-value="1">查看对手记忆 '+icon('right')+'</button><p>切换后从下一次计算生效。基础策略不使用跨手记忆，牌局仍正常保存。</p><p>每人起始 100 BB，输光离桌。你出局或赢下整桌时结束。仅使用虚拟筹码。快捷键 F 弃牌、C 过牌或跟注、R 下注或加注。</p><button class="subtle full" data-do="rules">评分与策略说明</button>')
   document.querySelectorAll('[data-do=learning]').forEach(b=>b.classList.toggle('chosen',!!+b.dataset.value===config.learn))
   document.querySelectorAll('[data-do=mode]').forEach(b=>b.classList.toggle('chosen',!!+b.dataset.value===config.hints))
 }
@@ -394,13 +471,13 @@ const actions={
   train:()=>modal.close(),history:historyPanel,review:i=>review(+i),stats,rules,settings,close:()=>modal.close(),
   hints:()=>{config.hints=!config.hints;coaching();dock()},
   mode:v=>{config.hints=!!+v;settings();coaching();dock()},
-  speed:v=>{config.speed=+v;settings()},depth:v=>{config.depth=+v;settings()},
+  speed:v=>{config.speed=+v;settings()},
   audio:()=>{config.sound=!config.sound;header();tone(600)},
   account:()=>auth(),login:()=>auth(),register:()=>auth(true),
-  logout:async()=>{await writing;vault=null;records=[];session=[];config.learn=true;modal.close();next(1)},
+  logout:async()=>{cancelTurn();await writing;vault=null;records=[];session=[];config.learn=true;modal.close();g=null;next(1)},
   expand:()=>document.body.classList.toggle('focus'),
   log:()=>show('本手行动记录',logHTML(g.log,g.players)),
-  next:()=>next(g.id+1),size:t=>setSize(sizeOf(t)),skip,
+  next:()=>{if(g.done) next(g.id+1)},size:t=>setSize(sizeOf(t)),skip,
   fold:()=>human('fold'),call:()=>human('call'),raise:()=>human('raise')
 }
 document.addEventListener('click',e=>{

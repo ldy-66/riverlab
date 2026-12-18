@@ -29,7 +29,7 @@ const blind=p=>p==='SB'||p==='BB'
 
 // Only public actions are read. Reconstruct bet levels for older saved hands
 // whose event format predates cost, facing and pot. Exclude forced blinds.
-function observeActions(log,pos,report) {
+function observeActions(log,pos,report,seats) {
   let street=0, raises=0, aggressor=-1, first=true, limped=false, opened=false
   let pot=0, level=100, large=false, steal=false
   const bets=Array(6).fill(0)
@@ -50,7 +50,7 @@ function observeActions(log,pos,report) {
             report('open',raise,-1)
             opened=raise
           }
-          if(steal&&raises===1&&!limped&&blind(pos)) report('steal',fold,aggressor)
+          if(steal&&raises===1&&!limped&&(blind(pos)||seats?.[0]==='BTN'&&seats.filter(Boolean).length===2)) report('steal',fold,aggressor)
         } else if(opened&&raises===2) report('three',fold,aggressor)
         first=false
       } else if(cost>0) {
@@ -62,7 +62,7 @@ function observeActions(log,pos,report) {
     }
     if(raise) {
       large=(e.amount-level)>=.75*(pot+cost)
-      if(!street&&!raises) steal=!limped&&late(positions[(positions.indexOf(pos)+i)%6])
+      if(!street&&!raises) steal=!limped&&late(seats?.[i]??positions[(positions.indexOf(pos)+i)%6])
       raises++
       aggressor=i
       level=e.amount
@@ -76,7 +76,7 @@ function observeActions(log,pos,report) {
 export function profile(seat,history,current=null) {
   const style=styles[seat]
   const stats=Object.fromEntries(Object.keys(metrics).map(k=>[k,{n:0,hits:0,total:0,yes:0}]))
-  function ingest(log,pos,age) {
+  function ingest(log,pos,age,seats) {
     const w=2**(-age/style.half)
     observeActions(log,pos,(key,hit,against)=>{
       const weight=w*(against===seat?1.5:1)
@@ -84,13 +84,13 @@ export function profile(seat,history,current=null) {
       s.n++
       s.total+=weight
       if(hit) {s.hits++;s.yes+=weight}
-    })
+    },seats)
   }
   const live=current&&!current.done
-  if(live) ingest(current.log,current.players[0].pos,0)
+  if(live) ingest(current.log,current.players[0].pos,0,current.players.map(p=>p.pos))
   for(let i=0;i<Math.min(history.length,300);i++) {
     const h=history[i]
-    ingest(h.log,h.pos,i+(live?1:0))
+    ingest(h.log,h.pos,i+(live?1:0),h.seats)
   }
   for(const [key,s] of Object.entries(stats)) {
     const [,base,,,group]=metrics[key]
