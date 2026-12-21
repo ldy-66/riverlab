@@ -3,6 +3,8 @@ import {agents,bots,Coach,actionName,best,combo} from './agents.js'
 import {openVault} from './vault.js'
 import {commit,resume} from './progress.js'
 import {oddsLesson} from './odds.js'
+import {grade,verdict} from './decision.js'
+import {report,focus,opponentRead} from './training.js'
 import {icon} from './icons.js'
 import {opponentView,profile,metrics,styles,adjustment} from './memory.js'
 import {reviewDraft,draftLink} from './review-draft.js'
@@ -26,7 +28,7 @@ const card=c=>{
 }
 const cards=h=>h.map(card).join('')
 const label=(a,k,amount)=>actionName(a,k)+(amount?' '+bb(amount)+' BB':'')
-const recommendation=a=>label(a,best(a.mix),best(a.mix)==='raise'?a.target:best(a.mix)==='call'?a.cost:0)
+const recommendation=a=>a.top?label(a,a.top.k,a.top.amount):label(a,best(a.mix),best(a.mix)==='raise'?a.target:best(a.mix)==='call'?a.cost:0)
 let g,analysis,records=[],session=[],vault=null,timer,toastTimer,ctx,writing=Promise.resolve()
 const config={speed:1450,sound:true,hints:true,learn:true}
 const notify=s=>{
@@ -74,7 +76,7 @@ function restore(state) {
     return
   }
   g=state.g
-  analysis=state.analysis
+  analysis=state.analysis?.version===2?state.analysis:null
   session=records.filter(h=>h.match===g.match)
   run(true)
 }
@@ -132,7 +134,14 @@ function run(resuming=false,immediate=false) {
     timer=setTimeout(pending,accelerated?0:config.speed)
   } else if(!g.turn) {
     accelerated=false
-    analysis??=coach.analyze(observe(g))
+    if(!analysis) {
+      const view=observe(g)
+      analysis=coach.analyze(view)
+      if(view.opponents.length===1&&view.street&&!view.cost&&view.canRaise) {
+        const seat=g.players.find(p=>p.pos===view.opponents[0].pos)
+        analysis.read=opponentRead(records,seat.i,view.street)
+      }
+    }
   } else requestMove(immediate)
   if(!g.done&&!resuming) save()
   display()
@@ -190,7 +199,52 @@ function logHTML(log,players) {
   return log.map((e,i)=>(!i||e.street!==log[i-1].street?'<h5>'+streets[e.street]+'</h5>':'')+
     '<div class="entry">'+avatar(e.i)+'<b>'+name(e.i)+'</b><small>'+players[e.i].pos+'</small><span class="'+({fold:'muted',call:'green',raise:'purple'}[e.kind]||'')+'">'+e.text+'</span>'+(e.amount?bb(e.amount)+' BB':'')+'</div>').join('')
 }
+const modes={range:'范围参考',model:'单轮估算',river:'河牌求解',showdown:'摊牌比较'}
+function evTable(a,compact=false) {
+  const raises=a.choices.filter(c=>c.k==='raise')
+  const bestRaise=raises.reduce((best,c)=>!best||c.ev>best.ev?c:best,null)
+  const list=compact?a.choices.filter(c=>c.k!=='raise'||c===bestRaise):a.choices
+  return '<div class="ev-table'+(compact?' compact':'')+'">'+list.map(c=>{
+    const picked=c.k===a.k&&c.amount===a.amount, good=a.top.ev-c.ev<=a.tolerance
+    const detail=!compact&&c.effective<c.amount?'（有效 '+bb(c.effective)+'）':''
+    return '<div class="'+(good?'near ':'')+(picked?'picked':'')+'"><span>'+label(a,c.k,c.amount)+detail+'</span>'+
+      (compact?'':'<small>'+(picked?'你的选择':'')+'</small>')+'<b>'+signed(c.ev)+' BB</b></div>'
+  }).join('')+'</div>'
+}
+function readNote(a) {
+  const r=a.read
+  if(!r) return ''
+  const advice=r.n<8?'样本少，先按基础策略练习。':
+    r.folds/r.n>=.55?'对方常弃牌。可优先用有补牌的弱牌尝试半诈唬，留意下注大小。':
+    r.raises/r.n>.25?'留意对手再加注，下注前先想好被加注后的计划。':
+    '对方经常继续，优先寻找能被更弱牌跟注的价值下注。'
+  return '<div class="exploit"><b>针对 '+name(r.seat)+'</b> · 此前最多 300 手中，单挑'+streets[a.street]+
+    '面对你率先下注 '+r.n+' 次，弃牌 '+r.folds+' 次，再加注 '+r.raises+' 次。'+
+    (a.street===3?advice.replace('有补牌的弱牌尝试半诈唬','缺少摊牌价值的牌尝试诈唬'):advice)+'仅供观察，不计入评分。</div>'
+}
+function strategyNote(r) {
+  const bet=r.k==='raise'?r.choices.find(c=>c.k==='raise'&&c.amount===r.amount):r.top.k==='raise'?r.top:null
+  if(!bet||r.kind==='range'||r.calc.opponents!==1) return ''
+  const risk=bet.effective-r.bet
+  const need=Math.round(1000*risk/(risk+r.pot))/10
+  const modeled=bet.foldPct===undefined?'':'模型估计对手弃牌 '+bet.foldPct+'%。'
+  return '<details class="reads"><summary>这笔下注需要多少弃牌率？</summary><p>以'+label(r,bet.k,bet.amount)+
+    ' 为例，如果被跟注就必输，冒险 '+bb(risk)+' BB 争取 '+bb(r.pot)+' BB，需要对方弃牌 '+
+    bb(risk)+' ÷ ('+bb(risk)+' + '+bb(r.pot)+') ≈ '+need+'% 才能保本。'+modeled+
+    '有摊牌胜率时，所需弃牌率会降低。还要比较过牌或跟注的收益。</p></details>'
+}
+function feedback(r) {
+  if(!r.kind) return '<small>旧版评分 · 动作 −'+r.loss+' 分　尺度 −'+r.sizeLoss+' 分</small>'
+  const detail=r.kind==='range'?'本次不估算 EV。':
+    '最高 EV '+signed(r.top.ev)+' − 所选 ('+signed(r.top.ev-r.gap)+') = '+bb(r.gap)+' BB，容差 '+bb(r.tolerance)+' BB。'
+  const caveat=r.kind==='river'?'按行动估计范围，单挑河牌求解 480 轮，省略后续再加注。':
+    r.kind==='model'?'模型假设本轮跟弃后直接摊牌，未计算后续下注和再加注。':
+    r.kind==='range'?(r.calc.side?'边池需分开计算。':r.street?'仍有人尚未跟齐。':'翻前范围来自位置与起手牌分档。'):'按估计范围计算跟注后摊牌收益。'
+  return '<div class="coach-detail"><b>'+modes[r.kind]+' · '+(r.gap===undefined?'范围扣 '+r.loss+' 分，尺度扣 '+r.sizeLoss+' 分':'扣 '+r.loss+' 分')+
+    '</b><br>'+detail+' '+caveat+'</div>'+strategyNote(r)+readNote(r)
+}
 function bars(a) {
+  if(a.kind&&a.kind!=='range') return evTable(a)
   if(a.callEV!==undefined) return '<div class="equity">跟注 EV <b>'+signed(a.callEV)+' BB</b><span></span>弃牌 EV <b>0 BB</b></div>'
   return ['raise','call','fold'].filter(k=>k==='raise'?a.allowRaise!==false:k!=='fold'||a.cost).map(k=>`
   <div class="bar ${k}"><span>${actionName(a,k)}</span><div><i style="width:${a.mix[k]}%"></i></div><b>${a.mix[k]}%</b></div>`).join('')
@@ -204,9 +258,9 @@ function coaching() {
   else if(!analysis) html+='<p><span class="pulse"></span> 正在观察牌桌行动…</p>'
   else {
     const a=analysis
-    html+=`<div class="advice"><span>${a.callEV===undefined?'GTO 近似建议':'河牌收益比较'} <button class="icon" data-do="rules" title="评分与策略说明">${icon('info')}</button></span><strong class="${best(a.mix)}">${recommendation(a)}</strong></div>
-      ${bars(a)}
-      <div class="note">${icon('flash')}<span>${a.reason}</span></div>
+    html+=`<div class="advice"><span>${modes[a.kind]} <button class="icon" data-do="rules" title="评分与策略说明">${icon('info')}</button></span><strong class="${a.top.k}">${recommendation(a)}</strong></div>
+      ${a.kind==='range'?bars(a):evTable(a,true)}
+      <div class="note">${icon('flash')}<span>${a.reason}${a.kind==='model'?' 假设本轮后直接摊牌。':''}</span></div>
       <div class="equity">估算底池份额 <b>${a.eq}%</b><span></span>底池赔率 <b>${a.price}%</b></div>`
   }
   $('#coach').innerHTML=html
@@ -271,6 +325,7 @@ function setSize(n) {
 let pausedGame
 modal.addEventListener('close',()=>{
   if(modal.open) return
+  exercises=[]
   const previous=pausedGame
   pausedGame=null
   if(previous===g) run(true)
@@ -342,14 +397,15 @@ function review(i) {
   show((h.match?'场次 '+num(h.match)+' · 第 '+h.handNo+' 手':'手牌 '+num(h.id))+' · 复盘',`<div class="summary"><div class="mini">${cards(h.hand)}</div>${h.pos} · ${h.starting?bb(h.starting[0])+' → '+bb(h.stacks[0]):h.depth} BB ${balance(h.net)}<b>${h.score} 分</b></div>
     <p>${coach.summarize(h.reviews)}</p>
     ${h.reviews.length?'<button id="draft" class="subtle full">'+icon('spark')+' 用 Codex 复盘</button>':''}
-    ${h.reviews.map(r=>`<div class="decision">
+    ${h.reviews.map((r,j)=>`<div class="decision">
       <h3>${streets[r.street]} · 底池 ${bb(r.pot)} BB <b>${r.score} 分</b></h3>
       ${r.board.length?'<div class="mini">'+cards(r.board)+'</div>':''}
       <p>你的选择　<b>${label(r,r.k,r.amount)}</b>　建议　<b class="purple">${recommendation(r)}</b></p>
       ${bars(r)}
       <p>${r.reason}</p>
       ${oddsLesson(r,h.hand)}
-      <small>估算底池份额 ${r.eq}%　动作 −${r.loss} 分　尺度 −${r.sizeLoss} 分</small>
+      ${feedback(r)}
+      ${r.kind?'<button class="text drill-link" data-do="practice" data-value="'+i+','+j+'">重练这一步 '+icon('right')+'</button>':''}
     </div>`).join('')}
     <h3>最终牌面 · ${h.winners.map(name).join('、')}获胜</h3><div class="mini">${cards(h.board)||'未发公共牌'}</div>
     ${h.shown.slice(1).filter(p=>p.hand.length).map(p=>'<p>'+name(p.i)+'　'+p.hand.map(face).join(' ')+'　'+category([...p.hand,...h.board])+'</p>').join('')}
@@ -428,29 +484,90 @@ function learnedNotes(log) {
         reasons.map(([key,sign])=>metrics[key][0]+(sign>0?'偏高':'偏低')+' → '+adjustment(key,sign)).join('<br>')+'</p>'
     }).join('')+'</details>'
 }
+let exercises=[],cursor=0
+function practice(value) {
+  if(value?.includes(',')) {
+    const [i,j]=value.split(',').map(Number)
+    exercises=[{i,j,r:records[i].reviews[j]}]
+  } else {
+    const data=report(records)
+    exercises=(value==='all'?data.rows:data.areas[+value].items).slice(0,10)
+  }
+  cursor=0
+  question()
+}
+function question() {
+  const {i,j,r}=exercises[cursor], h=records[i]
+  const log=[]
+  let step=0
+  for(const e of h.log) {
+    if(e.i===0&&e.kind!=='blind'&&step++===j) break
+    log.push(e)
+  }
+  const choices=r.choices.map((c,id)=>({c,id})).sort((a,b)=>a.c.amount-b.c.amount)
+  show('决策重练 · '+(cursor+1)+' / '+exercises.length,`<div class="study">
+    <h3>${h.count} 人桌 · ${r.pos} · ${streets[r.street]}</h3>
+    <div class="study-cards"><div class="mini">${cards(h.hand)}</div><div class="mini">${cards(r.board)}</div></div>
+    <p>可争取底池 ${bb(r.pot)} BB　需补 ${bb(r.cost)} BB　有效后手 ${bb(r.effective)} BB</p>
+    <details><summary>查看此前行动</summary>${logHTML(log,h.shown)}</details>
+    <div id="attempt"><p>重新选一次，不影响原分数和牌桌筹码。</p><div class="options">
+    ${choices.map(({c,id})=>'<button class="subtle" data-do="attempt" data-value="'+id+'">'+label(r,c.k,c.amount)+'</button>').join('')}
+    </div></div></div>`,true)
+}
+function attempt(id) {
+  const {i,r}=exercises[cursor], c=r.choices[+id]
+  const retry=grade(r,c.k,c.amount)
+  const next=cursor+1<exercises.length
+  $('#attempt').innerHTML=`<div class="decision">
+    <h3>本次 ${retry.score} 分 <b>原来 ${r.score} 分</b></h3>
+    <p>本次选了 ${label(r,c.k,c.amount)}，原来是 ${label(r,r.k,r.amount)}。</p>
+    ${bars(retry)}<p>${verdict(retry)} ${retry.reason}</p>
+    ${feedback(retry)}${oddsLesson(retry,records[i].hand)}
+    </div><button class="primary full" data-do="${next?'another':'stats'}">${next?'下一题':'回到训练统计'}</button>
+    <button class="text full" data-do="review" data-value="${i}">查看原手牌</button>`
+}
+function personal() {
+  const {areas,rows,positions,measured,gap}=report(records)
+  const section=rows.length?`<div class="study-highlight">
+    <h3>优先重练 · ${areas[0].key}</h3>
+    <p>${focus(areas[0].items[0].r)}</p>
+    <button class="primary full" data-do="practice" data-value="all">按得分从低到高重练 · ${Math.min(10,rows.length)} 题 ${icon('arrow')}</button>
+    </div>
+    <h3>按场景练习</h3>
+    <p class="memory-tip">最近 ${Math.min(300,records.length)} 手中有 ${rows.length} 次新版决策。可比较收益的 ${measured} 次，所选动作与最高估算收益相差合计 ${measured?bb(gap)+' BB':'—'}。这是逐次决策的估计，不能当作实际亏损。</p>
+    <div class="breakdown legend"><span>场景</span><span>低于 95 分 / 次数</span><span>估算差距</span></div>
+    ${areas.map((s,index)=>'<button class="breakdown" data-do="practice" data-value="'+index+'"><span>'+s.key+'</span><span>'+s.misses+' / '+s.count+'</span><b>'+(s.evCount?bb(s.gap)+' BB':'—')+icon('right')+'</b></button>').join('')}`:
+    '<p>打一手新牌即可重练决策。旧版评分保留在历史记录中。</p>'
+  const pct=(v,n)=>Math.round(100*v/n)+'%'
+  return section+(positions.length?`<h3>位置与打法 · 最近 ${Math.min(300,records.length)} 手</h3>
+    <div class="breakdown legend"><span>位置 · 手数</span><span>主动入池</span><span>翻前加注</span></div>
+    ${positions.map(p=>'<div class="breakdown"><span>'+p.key+' · '+p.n+' 手</span><span>'+pct(p.entered,p.n)+'</span><span>'+pct(p.raised,p.n)+'</span></div>').join('')}
+    <p class="memory-tip">先对比早位和庄位的主动入池率。单挑单列，样本少时无需给自己定型。</p>`:'')
+}
 function stats() {
   const reviews=records.flatMap(h=>h.reviews)
-  const leaks={}
-  for(const r of reviews) if(r.leak) leaks[r.leak]=(leaks[r.leak]||0)+1
-  const issues=Object.entries(leaks).sort((a,b)=>b[1]-a[1])
   const pct=kind=>records.length?Math.round(records.filter(h=>h.log.some(a=>!a.i&&!a.street&&a.amount>0&&kind.includes(a.kind))).length*100/records.length)+'%':'—'
-  const advice={'下注尺度':'先按底池比例确定目标金额，再考虑对手有效筹码。','过度弃牌':'弃牌前先看跟注成本和底池赔率，重点复查盲位防守。','过度激进':'加注前明确哪些更弱牌会跟注，哪些更强牌会弃牌。','错过主动下注':'留意可以从较弱手牌获得价值的下注机会。','跟注过宽':'面对连续加注，重新估计对手的强牌比例。'}
   show('训练统计',`<p>${vault?vault.name:'游客'} · 累计 ${records.length} 手 · ${reviews.length} 次决策</p>
     <div class="metrics"><div>平均评分<b>${mean(records)}</b></div><div>主动入池率<b>${pct(['call','raise'])}</b></div><div>翻前加注率<b>${pct(['raise'])}</b></div></div>
     <button class="subtle full" data-do="memory" data-value="1">查看对手记忆 ${icon('right')}</button>
     <p>已完成 ${records.filter(h=>h.over).length} 场，夺冠 ${records.filter(h=>h.over&&h.stacks[0]).length} 场。每场初始 100 BB。</p>
+    ${personal()}
     <h3>各阶段平均分</h3>${streets.map((s,i)=>{
       const r=reviews.filter(a=>a.street===i)
       return '<div class="bar raise"><span>'+s+'</span><div><i style="width:'+(r.length?avg(r.map(x=>x.score)):0)+'%"></i></div><b>'+avg(r.map(x=>x.score))+'</b></div>'
     }).join('')}
-    <h3>优先练习</h3><p>${issues.length?issues.map(([k,n])=>k+' '+n+' 次').join('　')+'<br>'+advice[issues[0][0]]:'暂无明显偏差，继续积累决策样本。'}</p><button class="subtle full" data-do="rules">评分与策略说明</button>`)
+    <button class="subtle full" data-do="rules">评分与策略说明</button>`,true)
 }
 function rules() {
-  show('评分与策略说明',`<h3>每次决策满分 100</h3><p>动作最多扣 75 分。用所选动作频率除以最高频率，开平方后从 1 中减去该值，再乘 75 并取整。这样会给合理的混合策略保留分数。</p>
-  <p>主动下注时，实际新增投入相对建议每翻倍或减半扣 18 分，最多扣 25 分。手牌分取各次决策的平均值，输赢不影响评分。</p>
-  <h3>教练评分 · GTO 近似训练</h3><p>翻前使用按位置划分的起手范围。翻后使用 16 档牌力、单一下注尺度、单轮单挑模型做 CFR+ 迭代，再结合胜率、底池赔率和人数调整。多人、再加注和后续街有简化，建议频率仅作参考。</p>
-  <p>单挑河牌只剩跟注或弃牌时，教练按公开行动加权枚举 990 种组合。选择较低收益动作时，按损失占当前底池的比例乘 75 扣分，最多 75 分。</p>
-  <p>其他情形的胜率使用 1,800 次随机模拟，参考对手翻前行动，不读取实际底牌。底池赔率显示跟注额占跟注后底池的比例。</p>
+  show('评分与策略说明',`<h3>先看差距，再看分数</h3>
+  <p>EV 指从当前动作开始估计的平均净收益，已投入的筹码不再扣一次。弃牌 EV 为零。估算差距等于候选动作中的最高 EV 减去所选 EV。自定义下注也会参与比较。</p>
+  <p>从 100 分中扣去超出容差的差距占跟注后底池的百分数，四舍五入，最多扣 90 分。容差是教学用缓冲，不能当作统计置信区间。手牌分和平均分按决策取平均，实际输赢不计分。</p>
+  <h3>四种分析方式</h3>
+  <p>范围参考 · 普通翻前、复杂边池或还有人未跟齐时使用。按位置与起手牌分档，翻后参考简化的单轮策略。动作频率至少 5% 就不扣动作分，低于 5% 扣 12 分，0% 扣 35 分。有效新增投入与参考值的比值超过 1.41 倍或低于 0.71 倍时，对超出部分每翻倍或减半扣 16 分，最多 25 分。</p>
+  <p>单轮估算 · 对多种下注额使用相同的 7,200 次抽样，单挑转牌加权枚举 45,540 种结果。简化为跟注或弃牌后直接摊牌，忽略后续下注。容差为跟注后底池的 5%。</p>
+  <p>河牌求解 · 单挑按公开行动给 990 种可能底牌赋权，使用 CFR+ 迭代 480 轮，比较多个下注额。未展开全部再加注。容差为 0.5%。</p>
+  <p>摊牌比较 · 可直接比较跟注与弃牌时，用预计底池份额乘跟注后底池，再减去补齐金额。翻前模拟 1,800 次，容差 2.5%，翻牌或转牌容差 1.5%，河牌单挑按枚举结果计分。</p>
+  <p>模型依赖范围假设，没有求解整桌的 GTO。针对对手的观察独立展示。旧记录沿用原评分，场景练习只用新版决策。</p>
   <h3>五位对手</h3><p>五个席位逐次独立计算。每次按公开行动更新范围，单挑转牌和河牌枚举所有可能牌组，单挑河牌有可选下注尺度时再做 CFR+ 求解。行动速度只影响显示间隔。复盘中可查看对手计算记录。</p>${agents.slice(1).map(([n,t],i)=>'<div class="entry">'+avatar(i+1)+n+'<span>'+t+'</span></div>').join('')}`)
 }
 function settings() {
@@ -467,6 +584,7 @@ function skip() {
   }
 }
 const actions={
+  practice,attempt,another:()=>{cursor++;question()},
   memory,learning:v=>{config.learn=!!+v;settings()},
   train:()=>modal.close(),history:historyPanel,review:i=>review(+i),stats,rules,settings,close:()=>modal.close(),
   hints:()=>{config.hints=!config.hints;coaching();dock()},

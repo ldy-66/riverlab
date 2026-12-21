@@ -1,3 +1,5 @@
+import {scene} from './training.js'
+import {closed,compare,chosen,grade,verdict} from './decision.js'
 import {Player,evaluate} from './engine.js'
 import {combo,tier,openings} from './ranges.js'
 export {combo}
@@ -174,28 +176,55 @@ function riverCall(v) {
   return {eq:Math.round(eq*1000)/10,mix:{raise:0,call:100-fold,fold},target:v.max,reason,callEV:delta,calc:{weighted,n:990,opponents:1}}
 }
 
-export class Coach {
-  analyze(v) {
-    const terminal=v.street===3&&v.opponents.length===1&&v.cost>0&&!v.canRaise
-    const result=terminal?riverCall(v):policy(v,1800)
-    const {mix,target,eq}=result
-    result.calc.side=!!v.side
-    return {...result,allowRaise:v.canRaise,price:Math.round(v.cost/(v.pot+v.cost)*1000)/10,reason:result.reason??explain(v,mix,target,eq),
-      board:v.board,street:v.street,current:v.current,cost:v.cost,pot:v.pot,bet:v.bet}
+const plainChoices=(v,target)=>[
+  ...(v.cost?[{k:'fold',amount:0}]:[]),
+  {k:'call',amount:v.cost},
+  ...(v.canRaise?[{k:'raise',amount:target}]:[])
+]
+function analyze(v,reference,amount) {
+  const info={version:2,scene:scene(v),allowRaise:v.canRaise,price:Math.round(v.cost/(v.pot+v.cost)*1000)/10,
+    board:v.board,street:v.street,current:v.current,cost:v.cost,pot:v.pot,bet:v.bet,pos:v.pos,
+    effective:Math.min(v.max,Math.max(...v.opponents.map(o=>o.stack+o.bet)))-v.bet}
+  const terminal=v.cost&&!v.canRaise&&closed(v)
+  if(terminal&&v.street===3&&v.opponents.length===1) {
+    const result=riverCall(v)
+    return {...info,...result,kind:'showdown',choices:[{k:'fold',amount:0,ev:0},{k:'call',amount:v.cost,ev:result.callEV}],
+      top:result.callEV<0?{k:'fold',amount:0,ev:0}:{k:'call',amount:v.cost,ev:result.callEV},tolerance:0}
   }
+  if(v.street&&closed(v)) {
+    const result=compare(v,{target:sizing(v),seed:reference?.seed},amount)
+    return {...info,...result,view:v}
+  }
+  const result=policy(v,1800)
+  const {mix,target,eq,calc}=result
+  calc.side=!!v.side
+  const choices=plainChoices(v,target)
+  if(terminal) {
+    const share=calc.outcomes.reduce((s,n,i)=>s+(i?n/i:0),0)/calc.n
+    const callEV=Math.round(share*(v.pot+v.cost)-v.cost)
+    choices[0].ev=0
+    choices[1].ev=callEV
+    return {...info,...result,kind:'showdown',choices,top:choices[callEV>=0?1:0],callEV,
+      tolerance:Math.ceil((v.pot+v.cost)*.025),reason:'跟注后无需再下注。比较估算底池份额和跟注门槛，接近时注意模拟误差。'}
+  }
+  const top=choices.find(c=>c.k===best(mix))
+  return {...info,...result,kind:'range',choices,top,reason:explain(v,mix,target,eq)}
+}
+
+export class Coach {
+  analyze(v) {return analyze(v)}
   grade(a,k,amount) {
-    const main=best(a.mix)
-    let loss=Math.round(75*(1-Math.sqrt(a.mix[k]/a.mix[main])))
-    if(a.callEV!==undefined) loss=k===main?0:Math.min(75,Math.round(75*Math.abs(a.callEV)/a.pot))
-    const sizeLoss=k==='raise'?Math.min(25,Math.round(18*Math.abs(Math.log2((amount-a.bet)/(a.target-a.bet))))):0
-    const score=100-loss-sizeLoss
-    const leak=sizeLoss>=10?'下注尺度':loss<14?'':k==='fold'?'过度弃牌':k==='raise'?'过度激进':main==='raise'?'错过主动下注':'跟注过宽'
-    return {...a,k,amount:k==='raise'?amount:k==='call'?a.cost:0,score,loss,sizeLoss,leak}
+    if(k==='raise'&&!chosen(a,k,amount)) {
+      if(a.kind==='range') a={...a,choices:[...a.choices,{k,amount}]}
+      else a={...analyze(a.view,a,amount),read:a.read}
+    }
+    return grade(a,k,amount)
   }
   summarize(list) {
     if(!list.length) return '本手无需主动决策。'
     const worst=list.reduce((a,b)=>a.score<b.score?a:b)
     const where=streets[worst.street]
+    if(worst.kind) return where+'的'+actionName(worst,worst.k)+'。'+verdict(worst)+' '+worst.reason
     if(worst.score>=90) return '本手各次选择都接近建议策略。复习'+where+'的判断依据，换一个位置再比较。'
     return where+'的'+actionName(worst,worst.k)+'值得回看。'+worst.reason
   }

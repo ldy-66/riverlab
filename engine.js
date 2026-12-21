@@ -134,7 +134,7 @@ function responses(v,rows,sizes) {
 
 // Compare a check/call with several bet sizes on shared runouts. The call
 // model sees current cards only. The result of a runout is used for payout only.
-function simulate(v,model,sizes,n,rng) {
+export function simulate(v,model,sizes,n,rng,outcomes=null) {
   const {rows,others}=model, m=others.length
   const samplers=others.map(cumulative), probs=responses(v,rows,sizes)
   const money=sizes.map(()=>0), paid=sizes.map(()=>0)
@@ -168,6 +168,7 @@ function simulate(v,model,sizes,n,rng) {
       if(!delta&&split) split++
     }
     count++
+    if(outcomes) outcomes[split]+=w
     wins+=split?w/split:0
     weight+=w
     for(let k=0;k<sizes.length;k++) {

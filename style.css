@@ -326,3 +326,38 @@ details{margin:20px 0}summary{cursor:pointer}
 }
 @media(max-width:360px){.tag>div{min-width:48px}.tag b,.tag strong{font-size:10px}.seat{--size:26px}.actions button{font-size:11px}.tools svg{width:16px}#account svg{display:none}}
 
+
+/* Decision comparison and repeatable practice */
+.ev-table{border:1px solid #363746;border-radius:10px;overflow:hidden;margin:12px 0}
+.ev-table>div,.breakdown{display:grid;align-items:center;grid-template-columns:minmax(0,1fr) auto 90px;gap:8px;text-align:right;font-size:13px}
+.ev-table>div{background:#1e202b;padding:9px 12px}
+.ev-table>div+div,.breakdown+.breakdown{border-top:1px solid #ffffff0c}
+.ev-table>div>span,.breakdown>span:first-child{text-align:left}
+.ev-table .near b{color:var(--green)}
+.ev-table .picked{box-shadow:inset 3px 0 var(--accent);background:#2d2840}
+.ev-table small,.drill-link,.breakdown b{color:#c6b1ff}
+.ev-table.compact>div{grid-template-columns:1fr auto;padding:5px 10px;font-size:12px}
+.ev-table.compact{margin:8px 0}
+.coach-detail,.exploit{font-size:13px;color:#bdbed2;line-height:1.8;margin-top:12px}
+.coach-detail b{color:var(--accent)}
+.exploit{border-left:2px solid var(--green);padding-left:12px}
+.exploit b{color:var(--green)}
+.drill-link{margin-top:12px;padding:5px 0}
+.study-highlight{padding:17px;border:1px solid #524670;border-radius:13px;background:linear-gradient(125deg,#302641,#242433);margin:16px 0 24px}
+.study-highlight h3{margin:0}
+.breakdown{width:100%;grid-template-columns:1.55fr 1fr 1fr;padding:11px 4px}
+button.breakdown:hover{background:#282636}
+.breakdown.legend{font-size:12px;color:var(--muted)}
+.breakdown svg{width:14px}
+.study-cards{display:flex;gap:16px;flex-wrap:wrap}
+.study .options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+.study .options button{padding:10px}
+.study .mini{gap:4px}
+.study .mini .card{width:43px;height:59px}
+@media(max-width:520px){
+ .ev-table>div{padding:8px;gap:4px;font-size:12px;grid-template-columns:1fr auto 72px}
+ .study .mini .card{width:34px;height:47px}
+ .study-cards{gap:9px}
+ .breakdown{font-size:12px;gap:4px;grid-template-columns:1.5fr 1fr 1fr}
+ .ev-table small{font-size:10px}
+}

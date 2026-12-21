@@ -46,7 +46,7 @@ function binary(n) {
   }
   return {p,update}
 }
-export function riverGame(rows,hero,own,other,v,sizes,first,iterations=480,trace=null) {
+export function riverGame(rows,hero,own,other,v,sizes,first,iterations=480,trace=null,report=null) {
   const n=rows.length, P=v.pot+v.cost, d=v.cost/P
   const totals=sweep(rows)(other), measure=sweep(rows)
   const eq=totals.win[hero]/totals.mass[hero]
@@ -57,6 +57,10 @@ export function riverGame(rows,hero,own,other,v,sizes,first,iterations=480,trace
   // Branches 0 and 1 are fold and call/check. Each bet has a separate response.
   const vec=()=>new Float64Array(n), matrix=()=>Array.from({length:2+sizes.length},vec)
   const regret=matrix(), play=matrix(), value=matrix(), tmp=vec()
+  // For the coach, evaluate each action against the opponent's linearly
+  // averaged strategy. After checking, best respond to the average probe.
+  const sums=play.map(()=>0)
+  let probeGain=0,probeWins=0
   const avg=play.map(()=>0), start=v.cost?0:1
   for(let t=1;t<=iterations;t++) {
     for(let i=0;i<n;i++) {
@@ -84,6 +88,10 @@ export function riverGame(rows,hero,own,other,v,sizes,first,iterations=480,trace
       const {mass,win}=measure(tmp)
       for(let i=0;i<n;i++) {
         const gain=(1+2*y)*win[i]-y*mass[i]
+        if(report&&i===hero) {
+          probeGain+=t*gain
+          probeWins+=t*win[i]
+        }
         value[1][i]+=bluffCatch.p[i]*gain-win[i]
         tmp[i]=own[i]*play[1][i]*bluffCatch.p[i]
         bluffCatch.update(i,gain)
@@ -96,11 +104,19 @@ export function riverGame(rows,hero,own,other,v,sizes,first,iterations=480,trace
       measure(tmp)
       for(let i=0;i<n;i++) probe.update(i,value[0][i]+mass[i]-win[i])
     }
+    if(report) {
+      sums[1]+=t*(totals.win[hero]-d*totals.mass[hero])
+      for(let j=2;j<sums.length;j++) sums[j]+=t*value[j][hero]
+    }
     for(let i=0;i<n;i++) {
       let mean=0
       for(let j=start;j<play.length;j++) mean+=play[j][i]*value[j][i]
       for(let j=start;j<play.length;j++) regret[j][i]=Math.max(0,regret[j][i]+value[j][i]-mean)
     }
+  }
+  if(report) {
+    sums[1]+=Math.max(0,probeGain)-probeWins
+    report.ev=sums.map(x=>P*x*2/(iterations*(iterations+1)*totals.mass[hero]))
   }
   return {eq,weights:avg.map(w=>w*2/(iterations*(iterations+1))),iterations}
 }
