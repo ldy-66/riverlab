@@ -42,6 +42,7 @@ export function oddsLesson(r,hand) {
     lines.push('独赢率 '+pct(win)+'，平分率 '+pct(tie)+'。底池份额 ≈ '+pct(win)+' + '+pct(tie)+' ÷ 2 = <b>'+r.eq+'%</b>。')
   } else lines.push('本手保存的底池份额为 '+r.eq+'%。早期记录没有保留独赢与平分明细。')
   if(c?.side) lines.push('有玩家全下，各池的对手可能不同。以上是对全部对手的摊牌估计，边池要分开算。')
+  else if(r.ref?.opening) lines.push('这是所有人都看到摊牌时的预计份额。开池可能直接收盲，也会改变跟注者的范围，不能用这项份额直接算开池收益。')
   else if(r.cost) lines.push('若跟注后直接摊牌，保本需 '+bb(r.cost)+' ÷ ('+bb(r.pot)+' + '+bb(r.cost)+') = <b>'+r.price+'%</b>。')
   else lines.push('这一步可以免费过牌，无需补筹码。')
   if(r.callEV!==undefined) lines.push('跟注收益 ≈ '+r.eq+'% × '+bb(r.pot+r.cost)+' − '+bb(r.cost)+' ≈ '+bb(r.callEV)+' BB。')

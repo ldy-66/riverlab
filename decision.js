@@ -85,6 +85,10 @@ export function grade(a,k,amount) {
   const selected=chosen(a,k,amount)
   if(!selected) throw Error('无法评估该动作')
   const {view,seed,...summary}=a
+  if(a.kind==='book'&&selected.ev===undefined) {
+    const {gap,...base}=summary
+    return {...base,k,amount:selected.amount,score:null,loss:0,sizeLoss:0,leak:''}
+  }
   let loss=0,sizeLoss=0,gap
   if(a.kind==='range') {
     // Frequency is a population target, not the value of one decision.
@@ -105,7 +109,9 @@ export function grade(a,k,amount) {
   return {...summary,k,amount:selected.amount,score,loss,sizeLoss,leak,...(gap===undefined?{}:{gap})}
 }
 export function verdict(r) {
+  if(r.score===null) return '参考模型没有该选项，不计分。'
   if(r.kind==='range') return r.sizeLoss?'重点复查下注尺度。':r.loss?'该动作在参考范围中很少出现，结合位置复查。':'动作在参考范围内。'
+  if(r.kind==='book') return '与基准最高收益相差 '+bb(r.gap)+' BB。'
   if(r.gap<=r.tolerance) return '与最高估算收益相差 '+bb(r.gap)+' BB，在容差内。'
   return '与最高估算收益相差 '+bb(r.gap)+' BB。'
 }

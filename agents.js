@@ -1,3 +1,4 @@
+import {reference} from './preflop.js'
 import {scene} from './training.js'
 import {closed,compare,chosen,grade,verdict} from './decision.js'
 import {Player,evaluate} from './engine.js'
@@ -181,7 +182,7 @@ const plainChoices=(v,target)=>[
   {k:'call',amount:v.cost},
   ...(v.canRaise?[{k:'raise',amount:target}]:[])
 ]
-function analyze(v,reference,amount) {
+function analyze(v,prior,amount) {
   const info={version:2,scene:scene(v),allowRaise:v.canRaise,price:Math.round(v.cost/(v.pot+v.cost)*1000)/10,
     board:v.board,street:v.street,current:v.current,cost:v.cost,pot:v.pot,bet:v.bet,pos:v.pos,
     effective:Math.min(v.max,Math.max(...v.opponents.map(o=>o.stack+o.bet)))-v.bet}
@@ -192,8 +193,14 @@ function analyze(v,reference,amount) {
       top:result.callEV<0?{k:'fold',amount:0,ev:0}:{k:'call',amount:v.cost,ev:result.callEV},tolerance:0}
   }
   if(v.street&&closed(v)) {
-    const result=compare(v,{target:sizing(v),seed:reference?.seed},amount)
+    const result=compare(v,{target:sizing(v),seed:prior?.seed},amount)
     return {...info,...result,view:v}
+  }
+  const book=reference(v)
+  if(book) {
+    const calc={}
+    const eq=Math.round(equity(v,1800,calc)*1000)/10
+    return {...info,...book,eq,calc}
   }
   const result=policy(v,1800)
   const {mix,target,eq,calc}=result
@@ -214,6 +221,10 @@ function analyze(v,reference,amount) {
 export class Coach {
   analyze(v) {return analyze(v)}
   grade(a,k,amount) {
+    if(a.kind==='book'&&!chosen(a,k,amount)) {
+      const choice={k,amount:k==='call'?a.cost:amount}
+      a={...a,choices:[...a.choices,choice]}
+    }
     if(k==='raise'&&!chosen(a,k,amount)) {
       if(a.kind==='range') a={...a,choices:[...a.choices,{k,amount}]}
       else a={...analyze(a.view,a,amount),read:a.read}
@@ -222,7 +233,9 @@ export class Coach {
   }
   summarize(list) {
     if(!list.length) return '本手无需主动决策。'
-    const worst=list.reduce((a,b)=>a.score<b.score?a:b)
+    const graded=list.filter(r=>Number.isFinite(r.score))
+    if(!graded.length) return '这个动作没有对应的参考收益，保留牌局，不计入均分。'
+    const worst=graded.reduce((a,b)=>a.score<b.score?a:b)
     const where=streets[worst.street]
     if(worst.kind) return where+'的'+actionName(worst,worst.k)+'。'+verdict(worst)+' '+worst.reason
     if(worst.score>=90) return '本手各次选择都接近建议策略。复习'+where+'的判断依据，换一个位置再比较。'

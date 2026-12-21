@@ -45,15 +45,18 @@ export function report(history) {
   for(const row of rows) {
     const {r}=row
     const key=r.scene
-    if(!groups.has(key)) groups.set(key,{key,count:0,misses:0,evCount:0,gap:0,items:[]})
+    if(!groups.has(key)) groups.set(key,{key,count:0,graded:0,misses:0,evCount:0,gap:0,items:[]})
     const g=groups.get(key)
     g.count++
     g.items.push(row)
-    if(r.score<95) g.misses++
+    if(Number.isFinite(r.score)) {
+      g.graded++
+      if(r.score<95) g.misses++
+    }
     if(r.gap!==undefined) {g.evCount++;g.gap+=r.gap}
   }
   const priority=(a,b)=>b.misses-a.misses||b.gap-a.gap||b.count-a.count
-  const order=(a,b)=>a.r.score-b.r.score||(b.r.gap||0)-(a.r.gap||0)
+  const order=(a,b)=>(a.r.score??101)-(b.r.score??101)||(b.r.gap||0)-(a.r.gap||0)
   const areas=[...groups.values()].sort(priority)
   for(const area of areas) area.items.sort(order)
   const positions=new Map()

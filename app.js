@@ -3,6 +3,7 @@ import {agents,bots,Coach,actionName,best,combo} from './agents.js'
 import {openVault} from './vault.js'
 import {commit,resume} from './progress.js'
 import {oddsLesson} from './odds.js'
+import {openingHistory} from './preflop.js'
 import {grade,verdict} from './decision.js'
 import {report,focus,opponentRead} from './training.js'
 import {icon} from './icons.js'
@@ -15,7 +16,11 @@ const name=i=>agents[i][0]
 const num=n=>'#'+String(n).padStart(4,'0')
 const signed=n=>(n>0?'+':'')+bb(n)
 const color=n=>n>0?'green':n<0?'pink':''
-const avg=a=>a.length?Math.round(a.reduce((s,n)=>s+n,0)/a.length):'—'
+const avg=values=>{
+  const a=values.filter(Number.isFinite)
+  return a.length?Math.round(a.reduce((s,n)=>s+n,0)/a.length):'—'
+}
+const points=n=>n===null?'未计分':n+' 分'
 const mean=hands=>avg(hands.flatMap(h=>h.reviews.map(r=>r.score)))
 const net=hands=>hands.reduce((s,h)=>s+h.net,0)
 const balance=n=>'<strong class="'+color(n)+'">'+signed(n)+' BB</strong>'
@@ -76,7 +81,7 @@ function restore(state) {
     return
   }
   g=state.g
-  analysis=state.analysis?.version===2?state.analysis:null
+  analysis=state.analysis?.version===2&&!(state.analysis.street===0&&state.analysis.kind==='range')?state.analysis:null
   session=records.filter(h=>h.match===g.match)
   run(true)
 }
@@ -137,6 +142,7 @@ function run(resuming=false,immediate=false) {
     if(!analysis) {
       const view=observe(g)
       analysis=coach.analyze(view)
+      if(analysis.ref?.opening) analysis.sample=openingHistory(records,analysis)
       if(view.opponents.length===1&&view.street&&!view.cost&&view.canRaise) {
         const seat=g.players.find(p=>p.pos===view.opponents[0].pos)
         analysis.read=opponentRead(records,seat.i,view.street)
@@ -199,8 +205,37 @@ function logHTML(log,players) {
   return log.map((e,i)=>(!i||e.street!==log[i-1].street?'<h5>'+streets[e.street]+'</h5>':'')+
     '<div class="entry">'+avatar(e.i)+'<b>'+name(e.i)+'</b><small>'+players[e.i].pos+'</small><span class="'+({fold:'muted',call:'green',raise:'purple'}[e.kind]||'')+'">'+e.text+'</span>'+(e.amount?bb(e.amount)+' BB':'')+'</div>').join('')
 }
-const modes={range:'范围参考',model:'单轮估算',river:'河牌求解',showdown:'摊牌比较'}
+const modes={book:'100 BB 翻前基准',range:'经验范围参考',model:'单轮估算',river:'河牌求解',showdown:'摊牌比较'}
+function referenceTable(a,compact) {
+  return '<div class="ev-table benchmark'+(compact?' compact':'')+'">'+a.choices.map(c=>{
+    const chosen=c.k===a.k&&c.amount===a.amount
+    const near=c.ev!==undefined&&a.top.ev-c.ev<=a.tolerance
+    const value=c.raw===undefined?'未覆盖':compact?signed(c.ev)+' BB':(c.raw>0?'+':'')+(c.raw/10000).toFixed(4)+' BB'
+    const act=c.k==='call'&&a.ref.opening?'跛入':label(a,c.k,c.amount)
+    return '<div class="'+(chosen?'picked ':'')+(near?'near':'')+'"><span>'+act+
+      (chosen?' · 已选':'')+'</span><small>'+(c.ev===undefined?'—':a.mix[c.k]+'%')+'</small><b>'+value+'</b></div>'
+  }).join('')+'</div>'
+}
+function referenceNote(r) {
+  const {ref,sample}=r
+  const headline=r.score===null?'参考树未包含此动作或金额，不计分。':
+    '基准差距 '+bb(r.gap)+' BB · 扣 '+r.loss+' 分。'
+  const assumption=ref.exact?'':'本手 '+ref.count+' 人，在场最短起始筹码 '+bb(ref.depth)+' BB，按相同位置近似。'
+  const p=ref.opening?r.pos:ref.key.split('-')[0]
+  const context=sample?.n?'此前最近 300 手，'+r.pos+' 同人数、同尺度开池 '+sample.n+' 次，直接收盲 '+sample.walk+' 次，遇再加注 '+sample.three+' 次。':''
+  const risk=r.target-r.bet
+  const lesson=ref.opening?'如果有人继续就放弃，开到 '+bb(r.target)+' BB 需要全桌弃牌 '+
+    bb(risk)+' ÷ ('+bb(risk)+' + '+bb(r.pot)+') ≈ '+(100*risk/(r.pot+risk)).toFixed(1)+'% 才保本。实际还有翻后收益。':
+    '跟注需补 '+bb(r.cost)+' BB。还要考虑后手再加注、翻后位置和对手的开池范围。'
+  return '<div class="coach-detail"><b>'+headline+'</b> '+assumption+
+    ' GTO Lab 六人桌 100 BB 参考值。频率是基准模型的选择比例，收益以弃牌为零。分数按 0.01 BB 精度比较。</div>'+
+    '<details class="reads"><summary>翻前依据 · '+p+' 开池范围 '+ref.width+'%</summary><p>'+lesson+' '+context+
+    '</p><p>开池率按 1,326 种组合加权。'+ref.iterations+' 轮求解，翻后按单挑估值，未针对当前五名对手求解。胜率模拟独立计算。</p>'+
+    '<a class="purple" target="_blank" rel="noopener noreferrer" href="https://github.com/alfredzimmer/gto-lab/blob/'+ref.revision+
+    '/solver/poker_solver/preflop/preflop_6max.json">查看原始数据 · '+ref.key+'</a></details>'
+}
 function evTable(a,compact=false) {
+  if(a.kind==='book') return referenceTable(a,compact)
   const raises=a.choices.filter(c=>c.k==='raise')
   const bestRaise=raises.reduce((best,c)=>!best||c.ev>best.ev?c:best,null)
   const list=compact?a.choices.filter(c=>c.k!=='raise'||c===bestRaise):a.choices
@@ -234,6 +269,7 @@ function strategyNote(r) {
     '有摊牌胜率时，所需弃牌率会降低。还要比较过牌或跟注的收益。</p></details>'
 }
 function feedback(r) {
+  if(r.kind==='book') return referenceNote(r)
   if(!r.kind) return '<small>旧版评分 · 动作 −'+r.loss+' 分　尺度 −'+r.sizeLoss+' 分</small>'
   const detail=r.kind==='range'?'本次不估算 EV。':
     '最高 EV '+signed(r.top.ev)+' − 所选 ('+signed(r.top.ev-r.gap)+') = '+bb(r.gap)+' BB，容差 '+bb(r.tolerance)+' BB。'
@@ -260,8 +296,8 @@ function coaching() {
     const a=analysis
     html+=`<div class="advice"><span>${modes[a.kind]} <button class="icon" data-do="rules" title="评分与策略说明">${icon('info')}</button></span><strong class="${a.top.k}">${recommendation(a)}</strong></div>
       ${a.kind==='range'?bars(a):evTable(a,true)}
-      <div class="note">${icon('flash')}<span>${a.reason}${a.kind==='model'?' 假设本轮后直接摊牌。':''}</span></div>
-      <div class="equity">估算底池份额 <b>${a.eq}%</b><span></span>底池赔率 <b>${a.price}%</b></div>`
+      <div class="note">${icon('flash')}<span>${a.reason}${a.ref&&!a.ref.exact?' 按相同位置近似。':''}${a.kind==='model'?' 假设本轮后直接摊牌。':''}</span></div>
+      ${a.ref?'<div class="equity">GTO Lab · 参考频率与 EV <b>'+(a.ref.opening?a.pos:a.ref.key.split('-')[0])+' 开池 '+a.ref.width+'%</b></div>':'<div class="equity">估算底池份额 <b>'+a.eq+'%</b><span></span>底池赔率 <b>'+a.price+'%</b></div>'}`
   }
   $('#coach').innerHTML=html
 }
@@ -398,7 +434,7 @@ function review(i) {
     <p>${coach.summarize(h.reviews)}</p>
     ${h.reviews.length?'<button id="draft" class="subtle full">'+icon('spark')+' 用 Codex 复盘</button>':''}
     ${h.reviews.map((r,j)=>`<div class="decision">
-      <h3>${streets[r.street]} · 底池 ${bb(r.pot)} BB <b>${r.score} 分</b></h3>
+      <h3>${streets[r.street]} · 底池 ${bb(r.pot)} BB <b>${points(r.score)}</b></h3>
       ${r.board.length?'<div class="mini">'+cards(r.board)+'</div>':''}
       <p>你的选择　<b>${label(r,r.k,r.amount)}</b>　建议　<b class="purple">${recommendation(r)}</b></p>
       ${bars(r)}
@@ -504,7 +540,7 @@ function question() {
     if(e.i===0&&e.kind!=='blind'&&step++===j) break
     log.push(e)
   }
-  const choices=r.choices.map((c,id)=>({c,id})).sort((a,b)=>a.c.amount-b.c.amount)
+  const choices=r.choices.map((c,id)=>({c,id})).filter(({c})=>r.kind!=='book'||c.ev!==undefined).sort((a,b)=>a.c.amount-b.c.amount)
   show('决策重练 · '+(cursor+1)+' / '+exercises.length,`<div class="study">
     <h3>${h.count} 人桌 · ${r.pos} · ${streets[r.street]}</h3>
     <div class="study-cards"><div class="mini">${cards(h.hand)}</div><div class="mini">${cards(r.board)}</div></div>
@@ -519,7 +555,7 @@ function attempt(id) {
   const retry=grade(r,c.k,c.amount)
   const next=cursor+1<exercises.length
   $('#attempt').innerHTML=`<div class="decision">
-    <h3>本次 ${retry.score} 分 <b>原来 ${r.score} 分</b></h3>
+    <h3>本次 ${points(retry.score)} <b>原来 ${points(r.score)}</b></h3>
     <p>本次选了 ${label(r,c.k,c.amount)}，原来是 ${label(r,r.k,r.amount)}。</p>
     ${bars(retry)}<p>${verdict(retry)} ${retry.reason}</p>
     ${feedback(retry)}${oddsLesson(retry,records[i].hand)}
@@ -535,8 +571,8 @@ function personal() {
     </div>
     <h3>按场景练习</h3>
     <p class="memory-tip">最近 ${Math.min(300,records.length)} 手中有 ${rows.length} 次新版决策。可比较收益的 ${measured} 次，所选动作与最高估算收益相差合计 ${measured?bb(gap)+' BB':'—'}。这是逐次决策的估计，不能当作实际亏损。</p>
-    <div class="breakdown legend"><span>场景</span><span>低于 95 分 / 次数</span><span>估算差距</span></div>
-    ${areas.map((s,index)=>'<button class="breakdown" data-do="practice" data-value="'+index+'"><span>'+s.key+'</span><span>'+s.misses+' / '+s.count+'</span><b>'+(s.evCount?bb(s.gap)+' BB':'—')+icon('right')+'</b></button>').join('')}`:
+    <div class="breakdown legend"><span>场景</span><span>低于 95 / 已评分</span><span>估算差距</span></div>
+    ${areas.map((s,index)=>'<button class="breakdown" data-do="practice" data-value="'+index+'"><span>'+s.key+'</span><span>'+s.misses+' / '+s.graded+'</span><b>'+(s.evCount?bb(s.gap)+' BB':'—')+icon('right')+'</b></button>').join('')}`:
     '<p>打一手新牌即可重练决策。旧版评分保留在历史记录中。</p>'
   const pct=(v,n)=>Math.round(100*v/n)+'%'
   return section+(positions.length?`<h3>位置与打法 · 最近 ${Math.min(300,records.length)} 手</h3>
@@ -553,17 +589,20 @@ function stats() {
     <p>已完成 ${records.filter(h=>h.over).length} 场，夺冠 ${records.filter(h=>h.over&&h.stacks[0]).length} 场。每场初始 100 BB。</p>
     ${personal()}
     <h3>各阶段平均分</h3>${streets.map((s,i)=>{
-      const r=reviews.filter(a=>a.street===i)
+      const r=reviews.filter(a=>a.street===i&&Number.isFinite(a.score))
       return '<div class="bar raise"><span>'+s+'</span><div><i style="width:'+(r.length?avg(r.map(x=>x.score)):0)+'%"></i></div><b>'+avg(r.map(x=>x.score))+'</b></div>'
     }).join('')}
     <button class="subtle full" data-do="rules">评分与策略说明</button>`,true)
 }
 function rules() {
   show('评分与策略说明',`<h3>先看差距，再看分数</h3>
-  <p>EV 指从当前动作开始估计的平均净收益，已投入的筹码不再扣一次。弃牌 EV 为零。估算差距等于候选动作中的最高 EV 减去所选 EV。自定义下注也会参与比较。</p>
+  <p>EV 指从当前动作开始估计的平均净收益，已投入的筹码不再扣一次。弃牌 EV 为零。估算差距等于候选动作中的最高 EV 减去所选 EV。翻后可估算的自定义下注也会参与比较。</p>
   <p>从 100 分中扣去超出容差的差距占跟注后底池的百分数，四舍五入，最多扣 90 分。容差是教学用缓冲，不能当作统计置信区间。手牌分和平均分按决策取平均，实际输赢不计分。</p>
-  <h3>四种分析方式</h3>
-  <p>范围参考 · 普通翻前、复杂边池或还有人未跟齐时使用。按位置与起手牌分档，翻后参考简化的单轮策略。动作频率至少 5% 就不扣动作分，低于 5% 扣 12 分，0% 扣 35 分。有效新增投入与参考值的比值超过 1.41 倍或低于 0.71 倍时，对超出部分每翻倍或减半扣 16 分，最多 25 分。</p>
+  <h3>翻前依据</h3>
+  <p>100 BB 翻前基准 · GTO Lab 六人桌 2,000 轮求解，覆盖五个位置首开、十五种首次面对标准开池的局面。小盲开到 3 BB，其他位置 2.5 BB。翻后按单挑估值。不同人数、筹码时近似参考，同位置的不同对手可能有不同打法。</p>
+  <p>基准 EV 以弃牌为零，按 0.01 BB 精度比较，保留一个最小筹码的容差。只按收益差扣分，基准节点未覆盖的跛入或其他金额不计入均分。旧记录沿用原评分。</p>
+  <h3>其他分析方式</h3>
+  <p>范围参考 · 超出基准的翻前场景、复杂边池或还有人未跟齐时使用。按位置与起手牌分档，翻后参考简化的单轮策略。动作频率至少 5% 就不扣动作分，低于 5% 扣 12 分，0% 扣 35 分。有效新增投入与参考值的比值超过 1.41 倍或低于 0.71 倍时，对超出部分每翻倍或减半扣 16 分，最多 25 分。</p>
   <p>单轮估算 · 对多种下注额使用相同的 7,200 次抽样，单挑转牌加权枚举 45,540 种结果。简化为跟注或弃牌后直接摊牌，忽略后续下注。容差为跟注后底池的 5%。</p>
   <p>河牌求解 · 单挑按公开行动给 990 种可能底牌赋权，使用 CFR+ 迭代 480 轮，比较多个下注额。未展开全部再加注。容差为 0.5%。</p>
   <p>摊牌比较 · 可直接比较跟注与弃牌时，用预计底池份额乘跟注后底池，再减去补齐金额。翻前模拟 1,800 次，容差 2.5%，翻牌或转牌容差 1.5%，河牌单挑按枚举结果计分。</p>
